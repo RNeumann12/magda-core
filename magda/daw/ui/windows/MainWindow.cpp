@@ -1209,6 +1209,7 @@ void MainWindow::MainComponent::setupAudioEngineCallbacks(AudioEngine* engine) {
     // Inject the position-aware tempo facade (engine -> UI). All beats<->seconds
     // conversions go through this, backed by the engine's tempo sequence.
     mainView->getTimelineController().setTempoMap(engine->tempoMap());
+    transportPanel->setTempoMap(engine->tempoMap());
 
     // Create position timer for playhead updates (AudioEngine -> UI)
     // Timer runs continuously and detects play/stop state changes
@@ -1279,7 +1280,7 @@ void MainWindow::MainComponent::setupAudioEngineCallbacks(AudioEngine* engine) {
             auto& timeline = mainView->getTimelineController();
             timeline.dispatch(SetEditPositionBeatsEvent{beats});
             if (engine->isPlaying())
-                engine->locate(timeline.getState().beatsToSeconds(beats));
+                engine->locate(timeline.getState().playhead.editPosition);
         });
         live->setTransportRecordDispatcher([this, engine](bool recording) {
             if (recording != engine->isRecording())
@@ -1434,9 +1435,7 @@ void MainWindow::MainComponent::setupAudioEngineCallbacks(AudioEngine* engine) {
         mainView->getTimelineController().dispatch(GoToNextMarkerEvent{});
     };
     transportPanel->onPlayheadEdit = [this](double beats) {
-        double bpm = mainView->getTimelineController().getState().tempo.bpm;
-        double seconds = (beats * 60.0) / bpm;
-        mainView->getTimelineController().dispatch(SetEditPositionEvent{seconds});
+        mainView->getTimelineController().dispatch(SetEditPositionBeatsEvent{beats});
     };
     transportPanel->onLoopRegionEdit = [this](double startSec, double endSec) {
         mainView->getTimelineController().dispatch(SetLoopRegionEvent{startSec, endSec});

@@ -505,6 +505,24 @@ void ProjectSerializer::readProjectSettings(const ser::ObjectReader& in, Project
     } else if (in.has("timeSignature")) {
         in.fail("timeSignature", "expected a numerator and a denominator");
     }
+    const auto meters = in.get("meterChanges");
+    if (const auto* entries = meters.getArray()) {
+        double previous = 0.0;
+        for (const auto& entry : *entries) {
+            const ProjectMeterChange change{static_cast<double>(entry["startBeat"]),
+                static_cast<int>(entry["numerator"]), static_cast<int>(entry["denominator"])};
+            if (change.startBeat <= previous || change.startBeat > 1e8 || change.numerator < 1 ||
+                change.numerator > 32 || change.denominator < 1 || change.denominator > 32 ||
+                (change.denominator & (change.denominator - 1)) != 0) {
+                in.fail("meterChanges", "invalid or unordered time signature change");
+                break;
+            }
+            info.meterChanges.push_back(change);
+            previous = change.startBeat;
+        }
+    } else if (in.has("meterChanges")) {
+        in.fail("meterChanges", "expected an array");
+    }
     in.required("projectLength", info.projectLength);
     in.optional("sampleRate", info.sampleRate);
     info.timelineLengthBars = creationSettings.timelineLengthBars;
@@ -626,6 +644,10 @@ void ProjectSerializer::commitStaged(StagedProjectData& data) {
                 tm.ensureMixerAnalysisDeviceIdAbove(element.device.id);
             // Notify listeners so audio bridge creates plugins for master devices
             tm.notifyTrackDevicesChanged(MASTER_TRACK_ID);
+            if (data.applyMasterMix) {
+                tm.setTrackVolume(MASTER_TRACK_ID, data.masterTrack->volume);
+                tm.setTrackPan(MASTER_TRACK_ID, data.masterTrack->pan);
+            }
         }
     }
 }
@@ -655,6 +677,17 @@ juce::var ProjectSerializer::serializeProject(const ProjectInfo& info,
     timeSigArray.add(info.timeSignatureNumerator);
     timeSigArray.add(info.timeSignatureDenominator);
     projectObj->setProperty("timeSignature", juce::var(timeSigArray));
+    if (!info.meterChanges.empty()) {
+        juce::Array<juce::var> meters;
+        for (const auto& change : info.meterChanges) {
+            juce::var item(new juce::DynamicObject());
+            item.getDynamicObject()->setProperty("startBeat", change.startBeat);
+            item.getDynamicObject()->setProperty("numerator", change.numerator);
+            item.getDynamicObject()->setProperty("denominator", change.denominator);
+            meters.add(item);
+        }
+        projectObj->setProperty("meterChanges", meters);
+    }
 
     projectObj->setProperty("projectLength", info.projectLength);
     projectObj->setProperty("sampleRate", info.sampleRate);

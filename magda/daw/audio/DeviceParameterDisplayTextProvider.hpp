@@ -6,6 +6,7 @@
 #include <juce_core/juce_core.h>
 
 #include <functional>
+#include <optional>
 
 #include "core/ChainNodePath.hpp"
 
@@ -25,8 +26,13 @@ void installDeviceParameterDisplayTextProviderFactory();
 using DeviceParameterFormatter =
     std::function<juce::String(const ChainNodePath&, int paramIndex, float normalised)>;
 
-void setDeviceParameterFormatter(DeviceParameterFormatter formatter);
+using DeviceParameterParser =
+    std::function<std::optional<float>(const ChainNodePath&, int paramIndex, const juce::String& text)>;
+
+void setDeviceParameterFormatter(DeviceParameterFormatter formatter, DeviceParameterParser parser = {});
 void forgetDeviceParameterFormatter();
+std::optional<float> parseDeviceParameterText(const ChainNodePath& path, int paramIndex,
+                                             const juce::String& text);
 
 /**
  * @brief Give every parameter of @p device a live text provider (#2600).

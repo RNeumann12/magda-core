@@ -10,6 +10,7 @@
 #include "../../themes/ActiveTheme.hpp"
 #include "../../themes/FontManager.hpp"
 #include "ValueEditGesture.hpp"
+#include "core/TempoMap.hpp"
 
 namespace magda {
 
@@ -124,6 +125,12 @@ void BarsBeatsTicksLabel::setTimeSignature(int numerator, int denominator) {
     repaint();
 }
 
+void BarsBeatsTicksLabel::setTempoMap(const TempoMap* map) {
+    tempoMap_ = map;
+    updateSegmentTexts();
+    repaint();
+}
+
 void BarsBeatsTicksLabel::setBarsBeatsIsPosition(bool isPosition) {
     barsBeatsIsPosition_ = isPosition;
     updateSegmentTexts();
@@ -131,6 +138,25 @@ void BarsBeatsTicksLabel::setBarsBeatsIsPosition(bool isPosition) {
 }
 
 void BarsBeatsTicksLabel::decompose(int& bars, int& beats, int& ticks) const {
+    if (barsBeatsIsPosition_ && tempoMap_) {
+        if (const auto position = tempoMap_->barPositionAt(value_)) {
+            const double tickLength = position->signatureBeatLength / TICKS_PER_SIGNATURE_BEAT;
+            const auto rounded = tempoMap_->barPositionAt(value_ + 0.5 * tickLength);
+            if (rounded) {
+                if (rounded->bar != position->bar) {
+                    bars = position->bar + 1;
+                    beats = ticks = 0;
+                    return;
+                }
+                const int inBar = static_cast<int>(std::floor(
+                    rounded->beatInBar * TICKS_PER_SIGNATURE_BEAT + 1e-8));
+                bars = rounded->bar;
+                beats = inBar / TICKS_PER_SIGNATURE_BEAT;
+                ticks = inBar % TICKS_PER_SIGNATURE_BEAT;
+                return;
+            }
+        }
+    }
     const auto position = toBarsBeatsTicks(value_, numerator_, denominator_);
     bars = position.bars;
     beats = position.beats;
@@ -138,6 +164,13 @@ void BarsBeatsTicksLabel::decompose(int& bars, int& beats, int& ticks) const {
 }
 
 double BarsBeatsTicksLabel::recompose(int bars, int beats, int ticks) const {
+    if (barsBeatsIsPosition_ && tempoMap_) {
+        if (const auto start = tempoMap_->barStartBeat(bars)) {
+            if (const auto position = tempoMap_->barPositionAt(*start))
+                return *start + (beats + ticks / static_cast<double>(TICKS_PER_SIGNATURE_BEAT)) *
+                                    position->signatureBeatLength;
+        }
+    }
     return fromBarsBeatsTicks({bars, beats, ticks}, numerator_, denominator_);
 }
 
@@ -404,6 +437,24 @@ void BarsBeatsTicksLabel::SegmentLabel::mouseDrag(const juce::MouseEvent& e) {
         return;
     dragAccumulator_ -= steps;
 
+    if (type_ == SegmentType::Bars && !shift && owner_.barsBeatsIsPosition_ && owner_.tempoMap_) {
+        if (const auto position = owner_.tempoMap_->barPositionAt(owner_.value_)) {
+            const int bar = std::max(0, position->bar + steps);
+            if (const auto start = owner_.tempoMap_->barStartBeat(bar)) {
+                const auto destination = owner_.tempoMap_->barPositionAt(*start);
+                const auto end = owner_.tempoMap_->barStartBeat(bar + 1);
+                if (destination && end) {
+                    const double signatureBeat = destination->signatureBeatLength;
+                    const double lastTick = std::max(
+                        *start, *end - signatureBeat / TICKS_PER_SIGNATURE_BEAT);
+                    owner_.setValue(std::min(lastTick,
+                                             *start + position->beatInBar * signatureBeat));
+                    return;
+                }
+            }
+        }
+    }
+
     double increment = getDefaultIncrement(shift);
     double delta = steps * increment;
 
@@ -433,15 +484,18 @@ void BarsBeatsTicksLabel::SegmentLabel::mouseWheelMove(const juce::MouseEvent& e
 }
 
 double BarsBeatsTicksLabel::SegmentLabel::getDefaultIncrement(bool shift) const {
+    double signatureBeat = signatureBeatLength(owner_.denominator_);
+    if (owner_.barsBeatsIsPosition_ && owner_.tempoMap_) {
+        if (const auto position = owner_.tempoMap_->barPositionAt(owner_.value_))
+            signatureBeat = position->signatureBeatLength;
+    }
     switch (type_) {
         case SegmentType::Bars:
-            return shift ? signatureBeatLength(owner_.denominator_)
-                         : beatsPerBar(owner_.numerator_, owner_.denominator_);
+            return shift ? signatureBeat : beatsPerBar(owner_.numerator_, owner_.denominator_);
         case SegmentType::Beats:
-            return shift ? 0.25 : signatureBeatLength(owner_.denominator_);
+            return shift ? 0.25 : signatureBeat;
         case SegmentType::Ticks:
-            return shift ? signatureBeatLength(owner_.denominator_) / TICKS_PER_SIGNATURE_BEAT
-                         : 0.25;
+            return shift ? signatureBeat / TICKS_PER_SIGNATURE_BEAT : 0.25;
         default:
             return 1.0;
     }

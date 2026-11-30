@@ -169,6 +169,13 @@ struct ProjectCreationSettings {
     ProjectDefaults defaults;
 };
 
+struct ProjectMeterChange {
+    double startBeat = 0.0;
+    int numerator = 4;
+    int denominator = 4;
+    bool operator==(const ProjectMeterChange&) const = default;
+};
+
 /**
  * @brief Project-level settings and state
  *
@@ -185,6 +192,7 @@ struct ProjectInfo {
     double tempo = DEFAULT_BPM;
     int timeSignatureNumerator = DEFAULT_TIME_SIGNATURE_NUMERATOR;
     int timeSignatureDenominator = DEFAULT_TIME_SIGNATURE_DENOMINATOR;
+    std::vector<ProjectMeterChange> meterChanges;  ///< changes after beat zero
     /// Quarter-note beats in a bar of the project's time signature.
     double beatsPerBar() const {
         return magda::beatsPerBar(timeSignatureNumerator, timeSignatureDenominator);

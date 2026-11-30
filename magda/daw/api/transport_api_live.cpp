@@ -76,9 +76,7 @@ void TransportApiLive::setPositionBeats(double beats) {
 }
 
 double TransportApiLive::beatsAtBarOffset(double beats, int deltaBars) const {
-    if (engineState_.beatsPerBar)
-        return beats + static_cast<double>(deltaBars) * engineState_.beatsPerBar();
-    return beats;
+    return engineState_.beatsAtBarOffset ? engineState_.beatsAtBarOffset(beats, deltaBars) : beats;
 }
 
 }  // namespace magda

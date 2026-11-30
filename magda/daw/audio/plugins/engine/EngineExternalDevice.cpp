@@ -619,6 +619,7 @@ EngineExternalDevice::~EngineExternalDevice() {
 
     if (prepared_)
         instance_->releaseResources();
+
 }
 
 void EngineExternalDevice::prepare(const magda::engine::RenderContext& context) {
@@ -1134,6 +1135,16 @@ juce::String EngineExternalDevice::parameterText(int slot, float normalised) con
 
     constexpr int kMaxTextLength = 16;
     return parameter->getText(std::clamp(normalised, 0.0f, 1.0f), kMaxTextLength);
+}
+
+std::optional<float> EngineExternalDevice::parameterValueForText(int slot,
+                                                               const juce::String& text) const {
+    if (slot < 0 || slot >= static_cast<int>(parameters_.size()))
+        return std::nullopt;
+    const auto* parameter = parameters_[static_cast<std::size_t>(slot)].parameter;
+    if (parameter == nullptr)
+        return std::nullopt;
+    return parameter->getValueForText(text);
 }
 
 }  // namespace magda::daw::audio::engine_adapter

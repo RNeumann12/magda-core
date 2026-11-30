@@ -26,6 +26,8 @@ Faults Faults::parse(const juce::String& spec) {
             faults.throwOnState = true;
         else if (key == "crash-on-editor")
             faults.crashOnEditor = true;
+        else if (key == "parameter-fixtures")
+            faults.parameterFixtures = true;
     }
 
     return faults;
@@ -51,6 +53,8 @@ juce::String Faults::describe() const {
         active.add("throw-on-state");
     if (crashOnEditor)
         active.add("crash-on-editor");
+    if (parameterFixtures)
+        active.add("parameter-fixtures");
 
     return active.isEmpty() ? juce::String("no faults") : active.joinIntoString(", ");
 }

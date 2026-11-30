@@ -377,15 +377,23 @@ bool applyToDevice(const juce::String& uniqueId, DeviceInfo& device) {
     if (!config)
         return false;
 
-    device.visibleParameters.clear();
-    device.miniMixerParameters.clear();
-    device.aiSoundDesignerParameters.clear();
-    device.aiSoundDesignerPrompt = config->aiPrompt;
-    device.controlStyle = config->controlStyle;
-
     // An entry is matched by stable id, and its selection stored as the slot
     // of the parameter it lands on (#2638).
     const auto count = static_cast<int>(device.parameters.size());
+
+    // A hosted plugin's model mirrors only addressed slots (#2629): most entries have nothing
+    // to land on, and their slots cannot be recovered from a position. The device's own slot
+    // selections (saved with the project, or set through the API) are then kept, not wiped.
+    // A full description - even one whose plugin dropped a parameter - is rebuilt as before.
+    const bool mirror = device.format != PluginFormat::Internal &&
+                        (count == 0 || static_cast<std::size_t>(count) * 2 < config->entries.size());
+    if (!mirror) {
+        device.visibleParameters.clear();
+        device.miniMixerParameters.clear();
+        device.aiSoundDesignerParameters.clear();
+    }
+    device.aiSoundDesignerPrompt = config->aiPrompt;
+    device.controlStyle = config->controlStyle;
 
     std::vector<juce::String> currentIds;
     currentIds.reserve(device.parameters.size());
@@ -401,12 +409,14 @@ bool applyToDevice(const juce::String& uniqueId, DeviceInfo& device) {
             continue;
         auto& parameter = device.parameters[static_cast<size_t>(index)];
 
-        if (entry.visible)
-            device.visibleParameters.push_back(parameter.paramIndex);
-        if (entry.miniMixer)
-            device.miniMixerParameters.push_back(parameter.paramIndex);
-        if (entry.aiAgent)
-            device.aiSoundDesignerParameters.push_back(parameter.paramIndex);
+        const auto select = [&parameter](std::vector<int>& slots, bool on) {
+            std::erase(slots, parameter.paramIndex);
+            if (on)
+                slots.push_back(parameter.paramIndex);
+        };
+        select(device.visibleParameters, entry.visible);
+        select(device.miniMixerParameters, entry.miniMixer);
+        select(device.aiSoundDesignerParameters, entry.aiAgent);
 
         if (entry.unit)
             parameter.unit = *entry.unit;
@@ -421,6 +431,7 @@ bool applyToDevice(const juce::String& uniqueId, DeviceInfo& device) {
         if (entry.valueTable)
             parameter.valueTable = *entry.valueTable;
     }
+
     return true;
 }
 

@@ -47,6 +47,7 @@
 #include "core/controllers/MidiLearnCoordinator.hpp"
 #include "project/ProjectManager.hpp"
 #include "ui/components/timeline/PlayheadStyle.hpp"
+#include "ui/state/MixedMeterGrid.hpp"
 
 namespace magda {
 
@@ -2280,22 +2281,33 @@ void MainView::createLoopFromSelection() {
 }
 
 void MainView::setupSelectionCallbacks() {
-    // Set up snap to grid callback for track content panel
-    // This uses the controller's state for snapping
-    trackContentPanel->snapTimeToGrid = [this](double time) {
-        return timelineController->getState().snapTimeToGrid(time);
+    const auto snapArrangementBeat = [this](double beat) {
+        const auto& state = timelineController->getState();
+        const auto& project = ProjectManager::getInstance().getCurrentProjectInfo();
+        if (state.display.snapEnabled && state.display.gridQuantize.autoGrid &&
+            state.display.timeDisplayMode == TimeDisplayMode::BarsBeats &&
+            !project.meterChanges.empty()) {
+            if (const auto* map = timelineController->tempoMap())
+                return snapToMixedMeterGrid(project, *map, state.display.gridQuantize,
+                                            state.zoom.horizontalZoom,
+                                            LayoutConfig::getInstance().minGridPixelSpacing, beat);
+        }
+        return state.snapBeatsToGrid(beat);
     };
-    trackContentPanel->snapBeatsToGrid = [this](double beats) {
-        return timelineController->getState().snapBeatsToGrid(beats);
+    trackContentPanel->snapTimeToGrid = [this, snapArrangementBeat](double time) {
+        const auto& state = timelineController->getState();
+        if (state.display.snapEnabled && state.display.timeDisplayMode == TimeDisplayMode::BarsBeats &&
+            state.tempo.bpm > 0.0)
+            return state.beatsToSeconds(snapArrangementBeat(state.secondsToBeats(time)));
+        return state.snapTimeToGrid(time);
     };
+    trackContentPanel->snapBeatsToGrid = snapArrangementBeat;
     trackContentPanel->getGridSpacingBeats = [this]() -> double {
         return timelineController->getState().getSnapBeatFraction();
     };
     // Master automation band (tempo, master volume) snaps to the same grid.
     if (masterAutomationContentPanel) {
-        masterAutomationContentPanel->snapBeatToGrid = [this](double beats) {
-            return timelineController->getState().snapBeatsToGrid(beats);
-        };
+        masterAutomationContentPanel->snapBeatToGrid = snapArrangementBeat;
         masterAutomationContentPanel->getGridSpacingBeats = [this]() -> double {
             return timelineController->getState().getSnapBeatFraction();
         };

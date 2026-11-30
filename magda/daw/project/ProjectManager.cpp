@@ -767,30 +767,7 @@ void ProjectManager::importDawProjectAsync(
                     return;
                 }
 
-                beginProjectTeardown();
-                deleteAutosaveFile();
-
-                if (onBeforeCommit)
-                    onBeforeCommit(staged->info);
-
-                ProjectSerializer::commitStaged(*staged);
-
-                currentProject_ = staged->info;
-                currentProject_.filePath = {};
-                currentFile_ = juce::File();
-                mediaDirectory_ = importMediaDirectory;
-                isProjectOpen_ = true;
-                interactiveRecoveryAllowedForCurrentOpen_ = true;
-
-                // An import has never been saved as a .mgd, so it starts dirty
-                // — but the previous project's undo stack still has to go.
-                UndoManager::getInstance().clearHistory();
-                clearDirty();
-                markDirty();
-                notifyProjectOpened();
-
-                if (onAfterLoad)
-                    onAfterLoad(currentProject_);
+                commitStagedImport(*staged, importMediaDirectory, onBeforeCommit, true);
             } else {
                 importMediaDirectory.deleteRecursively();
             }
@@ -799,6 +776,28 @@ void ProjectManager::importDawProjectAsync(
                 onComplete(ok, error);
         });
     });
+}
+
+void ProjectManager::commitStagedImport(
+    StagedProjectData& staged, const juce::File& mediaDirectory,
+    const std::function<void(const ProjectInfo&)>& onBeforeCommit, bool allowInteractiveRecovery) {
+    beginProjectTeardown();
+    deleteAutosaveFile();
+    if (onBeforeCommit)
+        onBeforeCommit(staged.info);
+    ProjectSerializer::commitStaged(staged);
+    currentProject_ = staged.info;
+    currentProject_.filePath = {};
+    currentFile_ = juce::File();
+    mediaDirectory_ = mediaDirectory;
+    isProjectOpen_ = true;
+    interactiveRecoveryAllowedForCurrentOpen_ = allowInteractiveRecovery;
+    UndoManager::getInstance().clearHistory();
+    clearDirty();
+    markDirty();
+    notifyProjectOpened();
+    if (onAfterLoad)
+        onAfterLoad(currentProject_);
 }
 
 void ProjectManager::loadProjectAsync(
@@ -900,7 +899,8 @@ void ProjectManager::loadProjectAsyncControlled(
         finish({ControlledLoadStatus::Conflict, false, {}});
         return;
     }
-    if (!file.hasFileExtension(".mgd")) {
+    const bool waveformImport = file.hasFileExtension(".tracktionedit");
+    if (!file.hasFileExtension(".mgd") && !waveformImport) {
         finish({ControlledLoadStatus::InvalidFormat, false, {}});
         return;
     }
@@ -910,12 +910,12 @@ void ProjectManager::loadProjectAsyncControlled(
     }
 
     auto fileToLoad = file;
-    auto recovery = recoverySession().projectCandidate(file, true);
-    if (!recovery.snapshot.existsAsFile())
+    auto recovery = recoverySession().projectCandidate(file, !waveformImport);
+    if (!waveformImport && !recovery.snapshot.existsAsFile())
         recovery = inspectLegacyRecovery(file.getSiblingFile(file.getFileName() + ".autosave"));
     const auto autosaveFile = recovery.snapshot;
     bool recoveredFromAutosave = false;
-    if (autosaveFile.existsAsFile()) {
+    if (!waveformImport && autosaveFile.existsAsFile()) {
         if (options.autosaveRecovery == AutosaveRecoveryPolicy::Fail) {
             finish({ControlledLoadStatus::Conflict, false, {}});
             return;
@@ -929,11 +929,19 @@ void ProjectManager::loadProjectAsyncControlled(
     joinBackgroundThread();
     const auto creationSettings = captureCreationSettingsFromConfig();
     const auto startingRevision = mutationRevision_;
-    loadThread_ = std::thread([this, fileToLoad, file, recoveredFromAutosave, recovery,
+    const auto importMedia = waveformImport ? createTempMediaDirectoryOnDisk() : juce::File{};
+    loadThread_ = std::thread([this, fileToLoad, file, recoveredFromAutosave, recovery, waveformImport, importMedia,
                                creationSettings, options = std::move(options), onBeforeCommit,
                                finish, startingRevision]() mutable {
         auto staged = std::make_shared<StagedProjectData>();
-        if (!ProjectSerializer::loadAndStage(fileToLoad, *staged, creationSettings)) {
+        const bool loaded = waveformImport
+            ? ProjectSerializer::loadWaveformAndStage(fileToLoad, *staged, creationSettings,
+                                                      options.waveform ? *options.waveform
+                                                                       : WaveformImportOptions{})
+            : ProjectSerializer::loadAndStage(fileToLoad, *staged, creationSettings);
+        if (!loaded) {
+            if (waveformImport)
+                importMedia.deleteRecursively();
             reportLoadFailure(fileToLoad);
             juce::MessageManager::callAsync([finish] {
                 finish({ControlledLoadStatus::Failed, false, {}});
@@ -941,6 +949,8 @@ void ProjectManager::loadProjectAsyncControlled(
             return;
         }
         if (options.shouldCancel && options.shouldCancel()) {
+            if (waveformImport)
+                importMedia.deleteRecursively();
             juce::MessageManager::callAsync([finish] {
                 finish({ControlledLoadStatus::Cancelled, false, {}});
             });
@@ -950,20 +960,55 @@ void ProjectManager::loadProjectAsyncControlled(
         const auto inspection = options.inspect ? options.inspect(*staged) : LoadInspection{};
         if ((!options.allowMissingMedia && inspection.missingMediaCount > 0) ||
             (!options.allowUnavailableDevices && inspection.unavailableDeviceCount > 0)) {
+            if (waveformImport)
+                importMedia.deleteRecursively();
             juce::MessageManager::callAsync([finish, inspection] {
                 finish({ControlledLoadStatus::Conflict, false, inspection});
             });
             return;
         }
 
-        juce::MessageManager::callAsync([this, staged, file, recoveredFromAutosave, recovery,
+        if (waveformImport) {
+            const auto imported = importMedia.getChildFile(kImportedDir);
+            const auto stageMedia = [&]() -> ControlledLoadStatus {
+                if (importMedia == juce::File{} || !imported.createDirectory())
+                    return ControlledLoadStatus::Failed;
+                for (auto& source : staged->sources) {
+                    if (options.shouldCancel && options.shouldCancel())
+                        return ControlledLoadStatus::Cancelled;
+                    const auto original = localFileForStoredMediaPath(source.filePath);
+                    if (original == juce::File{} || !original.existsAsFile())
+                        continue;  // Accepted by missingMediaPolicy above.
+                    const auto target = imported.getNonexistentChildFile(original.getFileNameWithoutExtension(),
+                                                                         original.getFileExtension());
+                    if (!original.copyFileTo(target))
+                        return ControlledLoadStatus::Failed;
+                    source.filePath = target.getFullPathName();
+                }
+                return ControlledLoadStatus::Succeeded;
+            };
+            const auto status = stageMedia();
+            if (status != ControlledLoadStatus::Succeeded) {
+                importMedia.deleteRecursively();
+                juce::MessageManager::callAsync([finish, status, inspection] {
+                    finish({status, false, inspection});
+                });
+                return;
+            }
+        }
+
+        juce::MessageManager::callAsync([this, staged, file, recoveredFromAutosave, recovery, waveformImport, importMedia,
                                          startingRevision, shouldCancel = options.shouldCancel,
                                          inspection, onBeforeCommit, finish]() mutable {
             if (shouldCancel && shouldCancel()) {
+                if (waveformImport)
+                    importMedia.deleteRecursively();
                 finish({ControlledLoadStatus::Cancelled, false, inspection});
                 return;
             }
             if (mutationRevision_ != startingRevision) {
+                if (waveformImport)
+                    importMedia.deleteRecursively();
                 finish({ControlledLoadStatus::Conflict, false, inspection});
                 return;
             }
@@ -972,6 +1017,9 @@ void ProjectManager::loadProjectAsyncControlled(
                     finish({ControlledLoadStatus::Failed, false, inspection});
                     return;
                 }
+            } else if (waveformImport) {
+                ensureMediaSubdirectories(importMedia);
+                commitStagedImport(*staged, importMedia, onBeforeCommit, false);
             } else {
                 commitStagedProject(*staged, file, false, onBeforeCommit, false);
             }
@@ -1186,6 +1234,8 @@ void ProjectManager::beginProjectTeardown() {
 }
 
 void ProjectManager::notifyProjectOpened() {
+    if (auto* engine = TrackManager::getInstance().getAudioEngine())
+        engine->setMeterChanges(currentProject_.meterChanges);
     for (auto* listener : listeners_) {
         listener->projectOpened(currentProject_);
     }
@@ -1198,6 +1248,8 @@ void ProjectManager::notifyProjectSaved() {
 }
 
 void ProjectManager::notifyProjectClosed() {
+    if (auto* engine = TrackManager::getInstance().getAudioEngine())
+        engine->setMeterChanges({});
     for (auto* listener : listeners_) {
         listener->projectClosed();
     }

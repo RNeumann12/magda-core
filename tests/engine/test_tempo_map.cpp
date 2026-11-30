@@ -180,6 +180,17 @@ TEST_CASE("Bars come from the time signature, beats do not",
         CHECK(map.barsAndBeatsAt(9.0).beat == approx(0.0));
         CHECK(map.barsAndBeatsAt(12.0).bar == 4);
     }
+
+    SECTION("bar starts invert the bar index across shortened and compound bars") {
+        const TempoMap map({}, {{0.0, 4, 4}, {9.0, 6, 8}, {15.0, 5, 4}});
+        const std::vector<double> starts{0.0, 4.0, 8.0, 9.0, 12.0, 15.0, 20.0};
+        for (int bar = 0; bar < static_cast<int>(starts.size()); ++bar) {
+            const double start = map.barStartBeat(bar);
+            CHECK(start == approx(starts[static_cast<std::size_t>(bar)]));
+            CHECK(map.barsAndBeatsAt(start).bar == bar);
+            CHECK(map.barsAndBeatsAt(start).beat == approx(0.0));
+        }
+    }
 }
 
 TEST_CASE("A signature groups beats and never moves one", "[engine][transport][tempo][signature]") {
