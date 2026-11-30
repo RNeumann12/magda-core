@@ -34,12 +34,13 @@ std::filesystem::path tokenizerPath() {
 }
 
 std::filesystem::path casesPath() {
-    return std::filesystem::path(__FILE__).parent_path() / "unigram_tokenizer_cases.json";
+    return std::filesystem::path(__FILE__).parent_path().parent_path() /
+           "unigram_tokenizer_cases.json";
 }
 
 }  // namespace
 
-TEST_CASE("Unigram tokenizer mirrors the Hugging Face reference", "[agents][tokenizer]") {
+TEST_CASE("Unigram tokenizer mirrors the Hugging Face reference", "[agents][tokenizer][needs-model]") {
     const auto tokPath = tokenizerPath();
     if (tokPath.empty() || !std::filesystem::exists(tokPath)) {
         SKIP("set MAGDA_COMMAND_TOKENIZER to the exported tokenizer.json");
@@ -55,6 +56,7 @@ TEST_CASE("Unigram tokenizer mirrors the Hugging Face reference", "[agents][toke
 
     int checked = 0;
     int mismatches = 0;
+    std::string differences;
     for (const auto& c : *cases) {
         auto* obj = c.getDynamicObject();
         if (obj == nullptr)
@@ -79,20 +81,18 @@ TEST_CASE("Unigram tokenizer mirrors the Hugging Face reference", "[agents][toke
                     e += "[" + s + "]";
                 for (const auto& s : got)
                     g += "[" + s + "]";
-                UNSCOPED_INFO("word: " << word);
-                UNSCOPED_INFO("  expected " << e);
-                UNSCOPED_INFO("  got      " << g);
+                differences += "word: " + word + "\n  expected " + e + "\n  got      " + g + "\n";
             }
         }
     }
 
-    UNSCOPED_INFO("checked " << checked << " words, " << mismatches << " mismatches");
     CHECK(checked > 3000);
+    INFO("checked " << checked << " words, " << mismatches << " mismatches\n" << differences);
     CHECK(mismatches == 0);
 }
 
 TEST_CASE("Unigram tokenizer wraps words with CLS/SEP and tracks first subwords",
-          "[agents][tokenizer]") {
+          "[agents][tokenizer][needs-model]") {
     const auto tokPath = tokenizerPath();
     if (tokPath.empty() || !std::filesystem::exists(tokPath)) {
         SKIP("set MAGDA_COMMAND_TOKENIZER to the exported tokenizer.json");
