@@ -37,26 +37,6 @@ std::shared_ptr<const Resolved>& cachedSlot() {
     return ptr;
 }
 
-std::shared_ptr<const Resolved> snapshot() {
-    std::scoped_lock lock(cacheMutex());
-    if (cachedSlot() == nullptr) {
-        // Bootstrap: first reader before resolve() ran. Compute defaults
-        // on demand so paths remain useful even if a consumer touches them
-        // before MagdaDAWApplication::initialise() reaches its resolve()
-        // call (e.g. unit tests that don't run a JUCE app).
-        auto fresh = std::make_shared<Resolved>();
-        fresh->data = alwaysOSDefault();
-        fresh->presets = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
-                             .getChildFile("MAGDA")
-                             .getChildFile("Presets");
-        fresh->render = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
-                            .getChildFile("MAGDA")
-                            .getChildFile("Renders");
-        cachedSlot() = fresh;
-    }
-    return cachedSlot();
-}
-
 // JUCE doesn't expose getEnvironmentVariable on every platform via the
 // SystemStats subset we link; use std::getenv directly.
 juce::String envVar(const char* name) {
@@ -94,6 +74,19 @@ ResolveOne resolveOne(const juce::String& envVal, const std::string& configVal,
                     juce::String::fromUTF8(configVal.c_str(), static_cast<int>(configVal.size()))),
                 false};
     return {fallback, false};
+}
+
+std::shared_ptr<const Resolved> snapshot() {
+    std::scoped_lock lock(cacheMutex());
+    if (cachedSlot() == nullptr) {
+        const auto data = resolveOne(envVar("MAGDA_DATA_DIR"), {}, alwaysOSDefault());
+        const auto presets = resolveOne(envVar("MAGDA_PRESETS_DIR"), {}, defaultPresets());
+        const auto render = resolveOne(envVar("MAGDA_RENDER_DIR"), {}, defaultRender());
+        cachedSlot() = std::make_shared<Resolved>(
+            Resolved{data.file, presets.file, render.file, data.fromEnv, presets.fromEnv,
+                     render.fromEnv});
+    }
+    return cachedSlot();
 }
 
 }  // namespace

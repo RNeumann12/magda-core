@@ -194,6 +194,9 @@ magda_apply_submodule_patch(${CMAKE_CURRENT_SOURCE_DIR}/third_party/JUCE
 # 9.0.6 drains one shared LV2 Worker response queue from every instance's render thread (#3462).
 magda_apply_submodule_patch(${CMAKE_CURRENT_SOURCE_DIR}/third_party/JUCE
                             ${CMAKE_CURRENT_SOURCE_DIR}/patches/juce-lv2-instance-worker-responses.patch)
+# The configure-time icon generator must run without a GPU-backed image.
+magda_apply_submodule_patch(${CMAKE_CURRENT_SOURCE_DIR}/third_party/JUCE
+                            ${CMAKE_CURRENT_SOURCE_DIR}/patches/juce-build-helper-software-images.patch)
 add_subdirectory(third_party/JUCE)
 
 # ARA SDK 2.3.0, the release JUCE 9 requires (its BREAKING_CHANGES.md) (#1579). Headers only.
@@ -302,7 +305,7 @@ if(MAGDA_BUILD_TESTS)
     FetchContent_Declare(
         Catch2
         GIT_REPOSITORY https://github.com/catchorg/Catch2.git
-        GIT_TAG v3.4.0
+        GIT_TAG 6e79e682b726f524310d55dec8ddac4e9c52fb5f # v3.4.0
     )
 endif()
 
@@ -310,6 +313,18 @@ endif()
 
 if(MAGDA_BUILD_TESTS)
     FetchContent_MakeAvailable(Catch2)
+    if(WIN32)
+        magda_apply_submodule_patch(${catch2_SOURCE_DIR}
+                                    ${CMAKE_CURRENT_SOURCE_DIR}/patches/catch2-utf8-test-discovery.patch)
+        # Catch2 selects its UTF-16 entry point when these are defined.
+        target_compile_definitions(Catch2 PRIVATE UNICODE _UNICODE)
+        target_compile_definitions(Catch2WithMain PRIVATE UNICODE _UNICODE)
+        if(MSVC)
+            target_link_options(Catch2WithMain INTERFACE /ENTRY:wmainCRTStartup)
+        elseif(MINGW)
+            target_link_options(Catch2WithMain INTERFACE -municode)
+        endif()
+    endif()
 endif()
 
 # Lua 5.4 — embedded scripting runtime (issue #29).
@@ -396,7 +411,7 @@ set(HTTPLIB_USE_ZSTD_IF_AVAILABLE    OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(
     cpp-httplib
     GIT_REPOSITORY https://github.com/yhirose/cpp-httplib.git
-    GIT_TAG v0.52.0
+    GIT_TAG 095a5c1caf9e467ff840ee2ffd19be1a7852203b # v0.52.0
     PATCH_COMMAND ${CMAKE_COMMAND}
                   -DHTTPLIB_SOURCE_DIR=<SOURCE_DIR>
                   -DHTTPLIB_PATCH=${CMAKE_CURRENT_SOURCE_DIR}/patches/cpp-httplib-websocket-shutdown.patch

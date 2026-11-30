@@ -9,52 +9,70 @@
 // hypothetical: RemoteApiHost persists client grants by calling Config::save(),
 // so simply constructing one in a test wrote defaults over the real file.
 //
+// This also isolates scratch files. In parallel CTest runs, project tests
+// otherwise choose the same unreserved filenames and run recovery cleanup in
+// each other's temporary directories.
+//
 // This runs before main(), so the redirect is in place no matter which test
 // executes first or how the binary is invoked.
 
 #include <juce_core/juce_core.h>
 
+#include <cstdio>
 #include <cstdlib>
 
 namespace {
 
+void checkEnvironmentSet(const char* name, int error) {
+    if (error != 0) {
+        std::fprintf(stderr, "Could not set %s for the test process\n", name);
+        std::abort();
+    }
+}
+
+void setAppEnvironment(const char* name, const juce::String& value) {
+#if JUCE_WINDOWS
+    // MAGDA's AppPaths reads the narrow environment as UTF-8.
+    checkEnvironmentSet(name, _putenv_s(name, value.toRawUTF8()));
+#else
+    checkEnvironmentSet(name, setenv(name, value.toRawUTF8(), 1));
+#endif
+}
+
 struct RedirectConfigFile {
     RedirectConfigFile() {
-        auto dir = juce::File::getSpecialLocation(juce::File::tempDirectory)
-                       .getChildFile("magda-test-config");
-        dir.createDirectory();
+        const auto tempOverride = juce::SystemStats::getEnvironmentVariable("TMPDIR", {});
+        const auto parent = juce::File::isAbsolutePath(tempOverride)
+                                ? juce::File(tempOverride)
+                                : juce::File::getSpecialLocation(juce::File::tempDirectory);
         // A name per process, not a shared one: two test binaries running at
         // once (ctest does that) must never see each other's settings if a test
         // ever starts reading config back.
-        //
-        // A UUID rather than getNonexistentChildFile(): that only checks whether
-        // a candidate exists right now and does not reserve it, so two processes
-        // starting together would both pick the same free name. Nothing writes
-        // the file at this point, so there is no name to reserve -- uniqueness
-        // has to come from the name itself.
-        const auto path =
-            dir.getChildFile("config-" + juce::Uuid().toDashedString() + ".json").getFullPathName();
-
-        setEnv("MAGDA_CONFIG_FILE", path);
-
-        // The data dir holds the media DB, which every preset save mirrors into. Left alone,
-        // tests on a self-hosted runner filled the runner user's library with their presets.
-        if (std::getenv("MAGDA_DATA_DIR") == nullptr) {
-            const auto dataDir = juce::File::getSpecialLocation(juce::File::tempDirectory)
-                                     .getChildFile("magda-test-data")
-                                     .getChildFile(juce::Uuid().toDashedString())
-                                     .getChildFile("MAGDA");  // named as the real one is
-            dataDir.createDirectory();
-            setEnv("MAGDA_DATA_DIR", dataDir.getFullPathName());
+        const auto run = parent.getChildFile("mgdt-" + juce::Uuid().toString().substring(0, 12));
+        if (const auto result = run.createDirectory(); result.failed()) {
+            std::fprintf(stderr, "Could not create the test scratch directory: %s\n",
+                         result.getErrorMessage().toRawUTF8());
+            std::abort();
         }
-    }
-
-    static void setEnv(const char* name, const juce::String& value) {
+        const auto scratch = run.getFullPathName();
+        for (const auto* name : {"TMPDIR", "TEMP", "TMP"}) {
 #if JUCE_WINDOWS
-        _putenv_s(name, value.toRawUTF8());
+            checkEnvironmentSet(name, _wputenv_s(juce::String(name).toWideCharPointer(),
+                                                scratch.toWideCharPointer()));
 #else
-        setenv(name, value.toRawUTF8(), 1);
+            checkEnvironmentSet(name, setenv(name, scratch.toRawUTF8(), 1));
 #endif
+        }
+        setAppEnvironment("MAGDA_CONFIG_FILE", run.getChildFile("config.json").getFullPathName());
+        if (std::getenv("MAGDA_DATA_DIR") == nullptr) {
+            const auto dataDir = run.getChildFile("MAGDA");
+            if (const auto result = dataDir.createDirectory(); result.failed()) {
+                std::fprintf(stderr, "Could not create the test data directory: %s\n",
+                             result.getErrorMessage().toRawUTF8());
+                std::abort();
+            }
+            setAppEnvironment("MAGDA_DATA_DIR", dataDir.getFullPathName());
+        }
     }
 };
 

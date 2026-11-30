@@ -1,0 +1,11 @@
+diff --git a/extras/CatchAddTests.cmake b/extras/CatchAddTests.cmake
+--- a/extras/CatchAddTests.cmake
++++ b/extras/CatchAddTests.cmake
+@@ -64,6 +64,7 @@ function(catch_discover_tests_impl)
+     COMMAND ${_TEST_EXECUTOR} "${_TEST_EXECUTABLE}" ${spec} --list-tests --verbosity quiet
+     OUTPUT_VARIABLE output
+     RESULT_VARIABLE result
++    ENCODING UTF-8
+     WORKING_DIRECTORY "${_TEST_WORKING_DIR}"
+   )
+   if(NOT ${result} EQUAL 0)

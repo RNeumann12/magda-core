@@ -884,7 +884,8 @@ endif()
 # For Catch2 test discovery (optional - automatically discovers individual test cases)
 if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.10")
     include(Catch)
-    catch_discover_tests(magda_tests)
+    # Catch2 3.4 exits with 4 when every selected case reports SKIP.
+    catch_discover_tests(magda_tests DISCOVERY_MODE PRE_TEST PROPERTIES SKIP_RETURN_CODE 4)
 endif()
 
 # A real ARA plugin for the host-side ARA tests (#1579): plays its regions' source back
