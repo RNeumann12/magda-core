@@ -399,6 +399,8 @@ set(TEST_SOURCES
     remote/test_remote_subscriptions.cpp
     remote/test_remote_model_bridge.cpp
     remote/test_remote_mcp.cpp
+    remote/test_ai_audio_analysis.cpp
+    remote/test_ai_listening.cpp
     remote/test_remote_mcp_server.cpp
     remote/test_remote_mcp_bridge.cpp
     remote/test_mcp_sse_parser.cpp

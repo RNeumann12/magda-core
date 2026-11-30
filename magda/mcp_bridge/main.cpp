@@ -233,14 +233,10 @@ class Bridge {
     void dispatch(const juce::var& message) {
         const auto method = message["method"].toString();
 
-        // Cancellation is the one message this bridge acts on rather than
-        // forwards. On stdio it is how a host closes a `subscriptions/listen`
-        // stream; on HTTP the equivalent is closing the response, which is
-        // exactly what stopping that request's client does.
-        if (method == "notifications/cancelled") {
-            cancel(message["params"]["requestId"]);
+        // A subscription ends by closing its HTTP stream. Forward cancellation
+        // of ordinary requests so the server can release its worker.
+        if (method == "notifications/cancelled" && cancelStream(message["params"]["requestId"]))
             return;
-        }
 
         auto finished = std::make_shared<std::atomic<bool>>(false);
         std::scoped_lock lock(threadsMutex_);
@@ -632,14 +628,14 @@ class Bridge {
         streams_.erase(juce::JSON::toString(id, true).toStdString());
     }
 
-    void cancel(const juce::var& requestId) {
+    bool cancelStream(const juce::var& requestId) {
         std::shared_ptr<httplib::Client> client;
         {
             std::scoped_lock lock(streamMutex_);
             const auto key = juce::JSON::toString(requestId, true).toStdString();
             const auto it = streams_.find(key);
             if (it == streams_.end())
-                return;
+                return false;
             client = it->second;
             // Recorded before stopping, so the thread that wakes up can tell
             // this apart from the connection having broken under it.
@@ -647,6 +643,7 @@ class Bridge {
         }
         // Aborts the blocked POST; its thread then unwinds and deregisters.
         client->stop();
+        return true;
     }
 
     void shutdown() {

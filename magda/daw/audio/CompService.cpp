@@ -256,27 +256,30 @@ void CompService::renderComp(ClipId clipId) {
     snap.sections = clip->audio().comp;
     for (const auto& t : clip->audio().takes)
         snap.takePaths.push_back(t.filePath);
-    snap.outputFile = rendersDir.getNonexistentChildFile(
-        "comp_" + juce::String(static_cast<int>(clipId)), ".wav");
+    snap.outputFile = rendersDir.getChildFile(
+        "comp_" + juce::String(static_cast<int>(clipId)) + "_" + juce::Uuid().toString() + ".wav");
 
     pool_->addJob([snap]() {
         const double dur = stitchComp(snap);
         if (dur <= 0.0)
             return;
-        const juce::String path = snap.outputFile.getFullPathName();
-        const ClipId clipId = snap.clipId;
-        juce::MessageManager::callAsync([clipId, path, dur]() {
+        juce::MessageManager::callAsync([snap, dur]() {
             auto& cm = ClipManager::getInstance();
-            auto* clip = cm.getClip(clipId);
-            if (!clip || !clip->isAudio() || !clip->audio().compActive)
+            auto* clip = cm.getClip(snap.clipId);
+            if (ProjectManager::getInstance().getRendersDirectory() != snap.outputFile.getParentDirectory() ||
+                !clip || !clip->isAudio() || !clip->audio().compActive ||
+                clip->audio().comp != snap.sections ||
+                !std::ranges::equal(clip->audio().takes, snap.takePaths, {}, &AudioTake::filePath)) {
+                snap.outputFile.deleteFile();
                 return;
+            }
             auto* event = clip->primaryEvent();
             if (event == nullptr)
                 return;
-            event->sourceId = SourcePool::getInstance().acquire(path);
+            event->sourceId = SourcePool::getInstance().acquire(snap.outputFile.getFullPathName());
             if (auto* source = SourcePool::getInstance().getMutable(event->sourceId))
                 source->durationSeconds = dur;
-            cm.forceNotifyClipPropertyChanged(clipId);
+            cm.forceNotifyClipPropertyChanged(snap.clipId);
         });
     });
 }

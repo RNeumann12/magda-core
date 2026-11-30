@@ -83,6 +83,14 @@ user. Master-capture status requires only `read`; it withholds another
 connection's job id. Cancelling either job through `jobs.cancel` dynamically
 requires the job's captured `edit` scope as usual.
 
+The AI observation operations — `ai.overview`, `audio.analyze`, `audio.waveform`,
+`audio.spectrogram`, `audio.transients`, `audio.compare`, `timeline.image`,
+`ui.screenshot`, `devices.probeParameter` and `markers.list` — are plain reads. They
+may read an absolute audio file path the client names, like `clips.loadSample` does.
+`markers.add`, `markers.update`, `markers.remove` and `devices.setParameterText` are
+`edit`. `mix.analyze` is `edit` like `engine.renderRange`, because it stops playback
+and renders the edit offline.
+
 **`hardware-midi` gates `midi.send` and `midi.sendSysEx`** (#2297). The scope
 was declared before any operation required it, because grants are persisted: a
 word invented later would read as "not granted" on every existing client — the

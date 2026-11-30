@@ -66,6 +66,7 @@ class OfflineMixAnalysis {
         float bpm = 0.0f;      ///< project tempo (0 = omit)
         std::string genre;     ///< project genre (empty = omit)
         int numSegments = 16;  ///< master timeline slices (Deep)
+        std::function<void(double)> onProgressFraction;  ///< delivered on the message thread
     };
 
     struct Result {
@@ -93,6 +94,7 @@ class OfflineMixAnalysis {
      */
     static CancelToken start(AudioEngine& engine, Request request, ProgressFn onProgress,
                              CompletionFn onComplete, MeasuredFn onMeasured = {});
+    static bool isRunning();
 };
 
 }  // namespace daw::audio
