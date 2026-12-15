@@ -66,13 +66,14 @@ void AutomationLaneComponent::paint(juce::Graphics& g) {
 
     // Resize handle strip: bottom edge by default, top edge for bottom-anchored
     // hosts (the master automation band).
-    auto resizeArea = getResizeHandleArea();
-    g.setColour(ActiveTheme::getColour(ActiveTheme::AUTOMATION_DIVIDER));
-    g.fillRect(resizeArea);
-    g.setColour(ActiveTheme::getColour(ActiveTheme::AUTOMATION_DIVIDER_LIGHT));
-    int handleLineY =
-        resizeHandleAtTop_ ? RESIZE_HANDLE_HEIGHT - 1 : getHeight() - RESIZE_HANDLE_HEIGHT;
-    g.drawHorizontalLine(handleLineY, 0.0f, static_cast<float>(getWidth()));
+    const auto resizeArea = getResizeHandleArea();
+    if (!resizeArea.isEmpty()) {
+        g.setColour(ActiveTheme::getColour(ActiveTheme::AUTOMATION_DIVIDER));
+        g.fillRect(resizeArea);
+        g.setColour(ActiveTheme::getColour(ActiveTheme::AUTOMATION_DIVIDER_LIGHT));
+        g.fillRect(resizeHandleAtTop_ ? resizeArea.withTrimmedTop(resizeArea.getHeight() - 1)
+                                     : resizeArea.withHeight(1));
+    }
 
     // Alt-pencil preview: the clip being drawn, before the mouse-up commit.
     if (isDrawingClip_) {
@@ -355,9 +356,7 @@ bool AutomationLaneComponent::canDrawClipAt(int x, int y) const {
 }
 
 bool AutomationLaneComponent::isInResizeArea(int y) const {
-    if (resizeHandleAtTop_)
-        return y < RESIZE_HANDLE_HEIGHT;
-    return y >= getHeight() - RESIZE_HANDLE_HEIGHT;
+    return getResizeHandleArea().contains(0, y);
 }
 
 bool AutomationLaneComponent::isInTimeSelectionStrip(int x, int y) const {
@@ -382,6 +381,8 @@ bool AutomationLaneComponent::hitTest(int x, int y) {
 }
 
 juce::Rectangle<int> AutomationLaneComponent::getResizeHandleArea() const {
+    if (!isExpanded())
+        return {};
     int y = resizeHandleAtTop_ ? 0 : getHeight() - RESIZE_HANDLE_HEIGHT;
     return {0, y, getWidth(), RESIZE_HANDLE_HEIGHT};
 }

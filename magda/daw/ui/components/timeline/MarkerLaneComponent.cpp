@@ -332,45 +332,40 @@ void MarkerLaneComponent::showEditPositionDialog(int markerId, const TimelineMar
     if (!controller)
         return;
 
-    const double beatsPerBar = controller->getState().tempo.beatsPerBar();
-    const double sigBeat = controller->getState().tempo.signatureBeatLength();
-
     // Present the position as 1-indexed bar.beat (beat 1.0 == the downbeat) to
     // match the ruler and transport. positionBeats is 0-indexed absolute beats.
-    const int bar = static_cast<int>(marker.positionBeats / beatsPerBar) + 1;
-    const double beatInBar =
-        (marker.positionBeats - static_cast<double>(bar - 1) * beatsPerBar) / sigBeat + 1.0;
+    const auto position = controller->getState().barPositionAt(marker.positionBeats);
+    const auto initialBar = juce::String(position.bar + 1);
+    const auto initialBeat = juce::String(position.beatInBar + 1.0, 3);
 
     auto* alert =
         new magda::MagdaAlertWindow("Edit Marker Position", "", juce::MessageBoxIconType::NoIcon);
-    alert->addTextEditor("bar", juce::String(bar), "Bar:");
-    alert->addTextEditor("beat", juce::String(beatInBar, 3), "Beat:");
+    alert->addTextEditor("bar", initialBar, "Bar:");
+    alert->addTextEditor("beat", initialBeat, "Beat:");
     alert->addButton("Set", 1, juce::KeyPress(juce::KeyPress::returnKey));
     alert->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
 
     juce::Component::SafePointer<MarkerLaneComponent> safeThis(this);
-    alert->enterModalState(
-        true, juce::ModalCallbackFunction::create([alert, safeThis, markerId, marker, beatsPerBar,
-                                                   sigBeat](int result) {
-            if (result != 1) {
-                delete alert;
-                return;
-            }
-
-            const int bar = juce::jmax(1, alert->getTextEditorContents("bar").getIntValue());
-            const double beat =
-                juce::jmax(1.0, alert->getTextEditorContents("beat").getDoubleValue());
+    const auto onDone = [alert, safeThis, markerId, marker, initialBar, initialBeat](int result) {
+        if (result != 1) {
             delete alert;
-            if (safeThis == nullptr)
-                return;
+            return;
+        }
 
-            const double positionBeats = juce::jmax(
-                0.0, static_cast<double>(bar - 1) * beatsPerBar + (beat - 1.0) * sigBeat);
-            if (auto* tc = safeThis->timelineListener_.get()) {
-                tc->dispatch(
-                    UpdateMarkerEvent{markerId, positionBeats, marker.name, marker.colour});
-            }
-        }));
+        const auto barText = alert->getTextEditorContents("bar");
+        const auto beatText = alert->getTextEditorContents("beat");
+        delete alert;
+        if (safeThis == nullptr || (barText == initialBar && beatText == initialBeat))
+            return;
+
+        const int bar = juce::jmax(1, barText.getIntValue());
+        const double beat = juce::jmax(1.0, beatText.getDoubleValue());
+        if (auto* tc = safeThis->timelineListener_.get()) {
+            const double positionBeats = tc->getState().beatAtBarPosition(bar - 1, beat - 1.0);
+            tc->dispatch(UpdateMarkerEvent{markerId, positionBeats, marker.name, marker.colour});
+        }
+    };
+    alert->enterModalState(true, juce::ModalCallbackFunction::create(onDone));
 }
 
 }  // namespace magda

@@ -13,6 +13,7 @@
 
 #include "JuceTestStateGuard.hpp"
 #include "magda/daw/core/ClipManager.hpp"
+#include "magda/daw/core/TempoMap.hpp"
 #include "magda/daw/core/TrackManager.hpp"
 #include "magda/daw/engine/host/EngineHost.hpp"
 
@@ -584,9 +585,13 @@ class EngineHostAudioInputTest final : public juce::UnitTest {
 
         // Both before the callback runs again, which is how play-from-here sends them: each
         // request replaces the last rather than queueing behind it (#2786).
+        const auto locatedBeat = host.tempoMap()->timeToBeat(2.0);
         host.locateSeconds(2.0);
+        expectEquals(host.requestedPositionBeats(), locatedBeat);
         host.play();
+        expectEquals(host.requestedPositionBeats(), locatedBeat);
         devices.device->pump();
+        expectEquals(host.requestedPositionBeats(), host.positionBeats());
 
         const auto blockSeconds = kBlockSize / devices.device->getCurrentSampleRate();
         expectWithinAbsoluteError(host.positionSeconds(), 2.0 + blockSeconds, blockSeconds,

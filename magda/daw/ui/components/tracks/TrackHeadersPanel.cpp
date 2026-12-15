@@ -2635,6 +2635,7 @@ void TrackHeadersPanel::layoutControlArea(TrackHeader& header, juce::Rectangle<i
 void TrackHeadersPanel::updateTrackHeaderLayout() {
     headersOnRight_ = Config::getInstance().getScrollbarOnLeft();
     SideColumn outer(headersOnRight_);  // meters: right normally, left when swapped
+    SideColumn nestingSide(!headersOnRight_);
     SideColumn inner(true);             // controls stay left-aligned in the header column
 
     for (size_t i = 0; i < trackHeaders.size(); ++i) {
@@ -2673,7 +2674,7 @@ void TrackHeadersPanel::updateTrackHeaderLayout() {
 
             // Apply indentation on nesting side based on depth
             int indent = headerIndent(header);
-            auto tcpArea = inner.trimmed(workArea, indent);
+            auto tcpArea = nestingSide.trimmed(workArea, indent);
 
             // Name label in the top (coloured) area
             auto topArea = compact ? tcpArea : tcpArea.removeFromTop(nameRowHeight - 4);
@@ -2721,8 +2722,7 @@ void TrackHeadersPanel::updateTrackHeaderLayout() {
                 // (drawn in paintTrackHeader) with a little left padding.
                 if (!header.isGroup)
                     nameRow.removeFromLeft(12);
-                auto nameArea = nameRow.withTrimmedRight(nameRow.getWidth() / 4);
-                header.nameLabel->setBounds(nameArea);
+                header.nameLabel->setBounds(nameRow);
                 header.nameLabel->setVisible(true);
                 header.nameLabel->setJustificationType(juce::Justification::centredLeft);
             }
@@ -2765,12 +2765,11 @@ AutomationLaneId TrackHeadersPanel::findLaneResizeHandleAt(juce::Point<int> pos)
                                                static_cast<int>(lane->height * verticalZoom) +
                                                AutomationLaneComponent::RESIZE_HANDLE_HEIGHT)
                                             : AutomationLaneComponent::HEADER_HEIGHT;
-            if (lane->expanded) {
-                int handleTop = y + laneHeight - AutomationLaneComponent::RESIZE_HANDLE_HEIGHT;
-                int handleBottom = y + laneHeight;
-                if (pos.y >= handleTop && pos.y < handleBottom)
-                    return laneId;
-            }
+            const auto layout = computeAutomationLaneHeaderLayout(
+                getAutomationLaneHeaderBounds(trackIndex, y, laneHeight), lane->expanded, false,
+                headersOnRight_);
+            if (layout.resizeHandle.contains(pos))
+                return laneId;
             y += laneHeight;
         }
     }
@@ -3833,6 +3832,15 @@ void TrackHeadersPanel::showAutomationMenu(TrackId trackId, juce::Component* rel
 // Automation Lane Header Painting
 // ============================================================================
 
+juce::Rectangle<int> TrackHeadersPanel::getAutomationLaneHeaderBounds(int trackIndex, int y,
+                                                                     int height) const {
+    juce::Rectangle<int> bounds(0, y, getWidth(), height);
+    if (showIORouting_)
+        SideColumn(headersOnRight_).removeSpacing(bounds, IO_COLUMN_WIDTH);
+    SideColumn(!headersOnRight_).removeSpacing(bounds, headerIndent(*trackHeaders[trackIndex]));
+    return bounds;
+}
+
 void TrackHeadersPanel::paintAutomationLaneHeaders(juce::Graphics& g, int trackIndex) {
     if (trackIndex < 0 || trackIndex >= static_cast<int>(visibleTrackIds_.size())) {
         return;
@@ -3864,7 +3872,10 @@ void TrackHeadersPanel::paintAutomationLaneHeaders(juce::Graphics& g, int trackI
                                            AutomationLaneComponent::RESIZE_HANDLE_HEIGHT)
                                         : AutomationLaneComponent::HEADER_HEIGHT;
 
-        paintAutomationLaneHeader(g, *lane, y, getWidth(), laneHeight);
+        const auto layout = computeAutomationLaneHeaderLayout(
+            getAutomationLaneHeaderBounds(trackIndex, y, laneHeight), lane->expanded, false,
+            headersOnRight_);
+        paintAutomationLaneHeader(g, *lane, layout, headersOnRight_);
 
         y += laneHeight;
     }
@@ -3933,8 +3944,12 @@ void TrackHeadersPanel::positionLaneHeaderButtons() {
                                                AutomationLaneComponent::RESIZE_HANDLE_HEIGHT)
                                             : AutomationLaneComponent::HEADER_HEIGHT;
 
-            if (auto* entry = findLaneHeaderButtons(laneId))
-                layoutAutoLaneHeaderButtons(*entry, *lane, y, getWidth());
+            if (auto* entry = findLaneHeaderButtons(laneId)) {
+                const auto layout = computeAutomationLaneHeaderLayout(
+                    getAutomationLaneHeaderBounds(trackIndex, y, laneHeight), lane->expanded, false,
+                    headersOnRight_);
+                layoutAutoLaneHeaderButtons(*entry, *lane, layout);
+            }
 
             y += laneHeight;
         }

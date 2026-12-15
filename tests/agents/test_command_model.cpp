@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <catch2/catch_test_macros.hpp>
+#include <algorithm>
 #include <string>
 
 #include "command_model_parity_cases.hpp"
@@ -84,6 +85,24 @@ TEST_CASE("Command model matches Python float() on out-of-range numeric text",
     prediction.tokens[1] = "-" + hugeNumber;
     CHECK(CommandModel::renderPrediction(prediction) ==
           "track(name=\"Bass\").track.set(volume_db=-inf)");
+}
+
+TEST_CASE("Command model preserves word counts and caps large track requests",
+          "[agents][command_model]") {
+    CommandModel::Prediction prediction{
+        .intent = "create_track",
+        .tokens = {"a", "couple", "of"},
+        .tags = {"B-COUNT", "I-COUNT", "I-COUNT"},
+    };
+    CHECK(CommandModel::renderPrediction(prediction) ==
+          "track(name=\"\", new=true)\ntrack(name=\"\", new=true)");
+
+    prediction.tokens = {"0"};
+    prediction.tags = {"B-COUNT"};
+    CHECK(CommandModel::renderPrediction(prediction).empty());
+    prediction.tokens[0] = std::string(400, '9');
+    const auto capped = CommandModel::renderPrediction(prediction);
+    CHECK(std::ranges::count(capped, '\n') == 15);
 }
 
 // The conv net has no abstain label; questions and chat used to become track

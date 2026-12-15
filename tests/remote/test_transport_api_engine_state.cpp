@@ -20,7 +20,9 @@ struct FakeEngine {
                 .recording = [this] { return recording; },
                 .looping = [this] { return looping; },
                 .positionBeats = [this] { return positionBeats; },
-                .beatsPerBar = [this] { return beatsPerBar; }};
+                .beatsAtBarOffset = [this](double beats, int bars) {
+                    return beats + bars * beatsPerBar;
+                }};
     }
 };
 

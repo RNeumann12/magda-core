@@ -44,6 +44,12 @@ class AudioThumbnailManager {
   public:
     static AudioThumbnailManager& getInstance();
 
+    /** Peaks already loaded for the arrangement view, or null. Message thread only. */
+    std::shared_ptr<const WaveformPeakCache> loadedPeakCache(const juce::String& audioFilePath) const {
+        const auto it = peakCaches_.find(audioFilePath);
+        return it != peakCaches_.end() ? it->second : nullptr;
+    }
+
     /**
      * @brief Get or create a thumbnail for an audio file
      * @param audioFilePath Absolute path to the audio file

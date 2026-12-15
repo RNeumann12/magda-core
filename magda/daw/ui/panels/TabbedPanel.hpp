@@ -54,13 +54,15 @@ class TabbedPanel : public juce::Component, public PanelStateListener {
      * @brief Check if the panel is collapsed
      */
     bool isCollapsed() const {
-        return collapsed_;
+        return collapsed_ || compactForWidth_;
     }
 
     /**
      * @brief Callback when collapse state changes
      */
     std::function<void(bool)> onCollapseChanged;
+    std::function<void()> onCompactExpandRequested;
+    void setCompactForWidth(bool compact);
 
     /** @brief Called once a newly active content has been laid out. */
     std::function<void()> onActiveContentChanged;
@@ -121,6 +123,7 @@ class TabbedPanel : public juce::Component, public PanelStateListener {
   private:
     PanelLocation location_;
     bool collapsed_ = false;
+    bool compactForWidth_ = false;
 
     PanelTabBar tabBar_;
 
@@ -136,6 +139,7 @@ class TabbedPanel : public juce::Component, public PanelStateListener {
     magda::TimelineController* timelineController_ = nullptr;
 
     void setupExpandButton();
+    void requestExpand();
     void updateFromState();
     void switchToContent(PanelContentType type);
     PanelContent* getOrCreateContent(PanelContentType type);

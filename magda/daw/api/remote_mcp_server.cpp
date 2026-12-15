@@ -565,6 +565,7 @@ struct RemoteMcpServer::Impl {
     }
 
     void noteSessionClosed(const juce::String& sessionId, const juce::String& clientName) {
+        cancelSessionRequests(sessionId, {});
         service.clientDisconnected(handleForSession(sessionId));
         if (options.clients != nullptr)
             options.clients->noteDisconnected(handleForSession(sessionId));
@@ -1008,7 +1009,19 @@ struct RemoteMcpServer::Impl {
         std::condition_variable ready;
         bool done = false;
         McpReply reply;
+        juce::String sessionId;
+        juce::String requestId;
+        std::stop_source cancellation;
     };
+
+    void cancelSessionRequests(const juce::String& session, const juce::String& requestId) {
+        const std::scoped_lock lock(waiterMutex);
+        for (const auto& weak : waiters) {
+            if (auto waiter = weak.lock(); waiter && waiter->sessionId == session &&
+                (requestId.isEmpty() || waiter->requestId == requestId))
+                waiter->cancellation.request_stop();
+        }
+    }
 
     bool registerWaiter(const std::shared_ptr<Waiter>& waiter) {
         const std::scoped_lock lock(waiterMutex);
@@ -1040,6 +1053,7 @@ struct RemoteMcpServer::Impl {
             waiters.clear();
         }
         for (const auto& waiter : live) {
+            waiter->cancellation.request_stop();
             {
                 const std::scoped_lock lock(waiter->mutex);
                 if (waiter->done)
@@ -1060,9 +1074,12 @@ struct RemoteMcpServer::Impl {
      * put a socket write on the UI's thread. Instead this thread — which owns the
      * connection and has nothing else to do — waits, and writes when it wakes.
      */
-    void executeAndReply(const McpEndpoint::Call& call, const juce::var& id,
+    void executeAndReply(McpEndpoint::Call call, const juce::var& id,
                          httplib::Response& response) {
         auto waiter = std::make_shared<Waiter>();
+        waiter->sessionId = call.idempotencyScope;
+        waiter->requestId = juce::JSON::toString(id, true);
+        call.cancellation = waiter->cancellation.get_token();
         if (!registerWaiter(waiter)) {
             writeJson(response, httplib::StatusCode::ServiceUnavailable_503,
                       jsonRpcError(id, McpError{MCP_INTERNAL_ERROR,
@@ -1071,6 +1088,8 @@ struct RemoteMcpServer::Impl {
                                                 httplib::StatusCode::ServiceUnavailable_503}));
             return;
         }
+        if (waiter->sessionId.isNotEmpty() && !touchSession(waiter->sessionId))
+            waiter->cancellation.request_stop();
         endpoint.handle(call, [waiter](McpReply reply) {
             {
                 const std::scoped_lock lock(waiter->mutex);
@@ -1091,6 +1110,7 @@ struct RemoteMcpServer::Impl {
             const auto limit =
                 std::chrono::milliseconds(options.defaultDeadlineMs) + std::chrono::seconds(2);
             if (!waiter->ready.wait_for(lock, limit, [&] { return waiter->done; })) {
+                waiter->cancellation.request_stop();
                 unregisterWaiter(waiter);
                 writeJson(response, httplib::StatusCode::OK_200,
                           jsonRpcError(id, McpError{MCP_INTERNAL_ERROR,
@@ -1265,22 +1285,6 @@ struct RemoteMcpServer::Impl {
             return;
         }
 
-        if (inFlight.fetch_add(1) >= options.maxConcurrentRequests) {
-            inFlight.fetch_sub(1);
-            writeJson(response, httplib::StatusCode::ServiceUnavailable_503,
-                      jsonRpcError(id, McpError{MCP_INVALID_REQUEST,
-                                                "Too many requests in flight",
-                                                {},
-                                                httplib::StatusCode::ServiceUnavailable_503}));
-            return;
-        }
-        struct InFlightGuard {
-            std::atomic<int>& counter;
-            ~InFlightGuard() {
-                counter.fetch_sub(1);
-            }
-        } guard{inFlight};
-
         // MCP is JSON-RPC 2.0, and the envelope is checked before anything is
         // routed. Without this a request carrying no `jsonrpc` at all — or a
         // different version — still reaches a tool and mutates the project,
@@ -1313,16 +1317,36 @@ struct RemoteMcpServer::Impl {
             return;
         }
 
-        // A notification has no id and therefore no answer. `202` with no body
-        // is the transport's whole contract for one. Nothing this server needs
-        // arrives this way — the legacy `notifications/initialized` is
-        // acknowledged and discarded, because the session already exists by the
-        // time it is sent — but refusing them would break conforming clients
-        // that send it.
+        // Notifications have no JSON-RPC reply. Only a session-owned id is
+        // suitable for cancelling a request across HTTP connections.
         if (id.isVoid() || id.isUndefined()) {
+            if (method == "notifications/cancelled") {
+                const juce::String session(request.get_header_value(kSessionHeader));
+                const auto& cancelled = params["requestId"];
+                if (session.isNotEmpty() &&
+                    (cancelled.isString() || cancelled.isInt() || cancelled.isInt64()) &&
+                    touchSession(session))
+                    cancelSessionRequests(session, juce::JSON::toString(cancelled, true));
+            }
             response.status = httplib::StatusCode::Accepted_202;
             return;
         }
+
+        if (inFlight.fetch_add(1) >= options.maxConcurrentRequests) {
+            inFlight.fetch_sub(1);
+            writeJson(response, httplib::StatusCode::ServiceUnavailable_503,
+                      jsonRpcError(id, McpError{MCP_INVALID_REQUEST,
+                                                "Too many requests in flight",
+                                                {},
+                                                httplib::StatusCode::ServiceUnavailable_503}));
+            return;
+        }
+        struct InFlightGuard {
+            std::atomic<int>& counter;
+            ~InFlightGuard() {
+                counter.fetch_sub(1);
+            }
+        } guard{inFlight};
 
         Resolution resolution;
         if (const auto error = resolveEra(request, method, params, resolution)) {

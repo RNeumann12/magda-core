@@ -49,6 +49,9 @@ class CommandModel {
     static std::string renderPrediction(const Prediction& p);
 
   private:
+    friend class CommandModelOnnx;
+    static std::vector<std::string> tokenizeInput(const std::string& text);
+
     std::unordered_map<std::string, int> vocab_;
     int unkId_ = 1;
 };

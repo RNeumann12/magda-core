@@ -29,34 +29,21 @@ void paintWell(juce::Graphics& g, juce::Rectangle<int> well) {
     g.fillRoundedRectangle(well.toFloat(), 7.0f);
 }
 
-void paintDivider(juce::Graphics& g, int x, int toolbarHeight) {
-    g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER));
-    g.fillRect(x, 10, 1, toolbarHeight - 20);
-}
-
 void Decor::clear() {
     wells.clear();
     dividers.clear();
 }
 
-void Decor::paint(juce::Graphics& g, int toolbarHeight) const {
+void Decor::paint(juce::Graphics& g) const {
     for (const auto& well : wells)
         paintWell(g, well);
-    for (int x : dividers)
-        paintDivider(g, x, toolbarHeight);
+    g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER));
+    for (const auto& divider : dividers)
+        g.fillRect(divider);
 }
 
 Row::Row(Decor& decor, juce::Rectangle<int> bounds, int startX, From from)
     : decor_(&decor), bounds_(bounds), x_(startX), from_(from) {}
-
-void Row::centred(Decor& decor, juce::Rectangle<int> bounds,
-                  const std::function<void(Row&)>& build) {
-    Decor scratch;
-    Row probe(scratch, bounds, 0, From::Left);
-    build(probe);
-    Row row(decor, bounds, bounds.getCentreX() - probe.position() / 2, From::Left);
-    build(row);
-}
 
 juce::Rectangle<int> Row::take(int width, int height) {
     if (wellStart_ >= 0 && wellHasItem_)
@@ -75,7 +62,7 @@ Row& Row::button(juce::Component& component) {
 }
 
 Row& Row::item(juce::Component& component, int width, int height) {
-    component.setBounds(take(width, height));
+    component.setBounds(take(width, height).getIntersection(bounds_));
     return *this;
 }
 
@@ -86,7 +73,8 @@ Row& Row::space(int px) {
 
 Row& Row::divider() {
     space(8);
-    decor_->dividers.push_back(x_);
+    decor_->dividers.emplace_back(x_, bounds_.getY() + 10, 1,
+                                  juce::jmax(0, bounds_.getHeight() - 20));
     return space(8);
 }
 
@@ -155,6 +143,7 @@ EditToolButtons::EditToolButtons(EditToolState& state,
         auto button = std::make_unique<SvgButton>(kNames[static_cast<size_t>(tool)], svg,
                                                   static_cast<size_t>(svgSize));
         button->setTooltip(tooltip);
+        button->setWantsKeyboardFocus(true);
         edit_toolbar::styleButton(*button);
         button->onClick = [this, tool]() { state_.setTool(tool); };
         addAndMakeVisible(button.get());

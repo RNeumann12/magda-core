@@ -381,6 +381,11 @@ class PlanExecutor {
         return handoffs_.drained();
     }
 
+    /// Moves while the callback takes blocks from the handoffs; still while it is not calling.
+    std::uint64_t handoffReaderProgress() const {
+        return handoffs_.readerProgress();
+    }
+
     /// Blocks each handoff holds between the two sides. Off the audio thread, before prepare.
     void setRenderAheadDepth(int blocks) {
         renderAheadDepth_ = std::max(blocks, 1);

@@ -7,6 +7,7 @@
 #include <map>
 #include <set>
 
+#include "magda/daw/audio/plugins/AllControlsDebugPlugin.hpp"
 #include "magda/daw/audio/plugins/DeviceManifests.hpp"
 #include "tests/ParamSchemaFiles.hpp"
 
@@ -76,7 +77,8 @@ TEST_CASE("Every device manifest keeps the frozen ids and indices", "[devices][m
     const std::set<juce::String> engineHosted{"4bandEq", "4osc",         "compressor", "delay",
                                               "lowpass", "pitchShifter", "reverb",     "volume"};
     for (const auto& [pluginId, device] : frozen) {
-        if (!device.ids.empty()) {
+        // This schema fixture is compiled for the test host outside the base pack.
+        if (!device.ids.empty() && pluginId != audio::AllControlsDebugDevice::kDeviceType) {
             INFO(pluginId);
             CHECK((accounted.contains(pluginId) || engineHosted.contains(pluginId)));
         }

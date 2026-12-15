@@ -23,6 +23,11 @@ target_sources(magda_daw PRIVATE
     remote_handlers.cpp
     remote_parameter_handlers.cpp
     remote_speech_analysis.cpp
+    remote_listening_handlers.cpp
+    ai_listening.cpp
+    remote_ai_handlers.cpp
+    remote_plugin_handlers.cpp
+    ai_audio_analysis.cpp
     remote_speech_to_text.cpp
     remote_scopes.cpp
     remote_clients.cpp
@@ -72,6 +77,8 @@ target_sources(magda_daw PRIVATE
     groove_api_live.hpp
     remote_api.hpp
     remote_handlers.hpp
+    ai_listening.hpp
+    ai_audio_analysis.hpp
     remote_scopes.hpp
     remote_clients.hpp
     remote_audit.hpp

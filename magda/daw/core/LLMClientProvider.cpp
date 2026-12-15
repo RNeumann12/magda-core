@@ -26,6 +26,20 @@ LLMProviderShutdownHandler& shutdownHandlerSlot() {
     return handler;
 }
 
+const char* credentialVariable(const std::string& providerName) {
+    if (providerName == provider::OPENAI_CHAT || providerName == provider::OPENAI_RESPONSES)
+        return "OPENAI_API_KEY";
+    if (providerName == provider::ANTHROPIC)
+        return "ANTHROPIC_API_KEY";
+    if (providerName == provider::GEMINI)
+        return "GEMINI_API_KEY";
+    if (providerName == provider::DEEPSEEK)
+        return "DEEPSEEK_API_KEY";
+    if (providerName == provider::OPENROUTER)
+        return "OPENROUTER_API_KEY";
+    return nullptr;
+}
+
 std::unique_ptr<llm::LLMClient> createDefaultLLMClient(const Config::AgentLLMConfig& config,
                                                        const std::string& agentName) {
     return llm::LLMClientFactory::create(toLLMProviderConfig(config, agentName));
@@ -138,17 +152,9 @@ llm::ProviderConfig toLLMProviderConfig(const Config::AgentLLMConfig& config,
 
         if (!credential.empty()) {
             pc.apiKey = juce::String(credential);
-        } else {
-            const char* envVar = nullptr;
-            if (providerEnum == llm::Provider::OpenAIChat ||
-                providerEnum == llm::Provider::OpenAIResponses)
-                envVar = std::getenv("OPENAI_API_KEY");
-            else if (providerEnum == llm::Provider::Anthropic)
-                envVar = std::getenv("ANTHROPIC_API_KEY");
-            else if (providerEnum == llm::Provider::Gemini)
-                envVar = std::getenv("GEMINI_API_KEY");
-            if (envVar != nullptr)
-                pc.apiKey = juce::String(envVar);
+        } else if (const auto* variable = credentialVariable(config.provider)) {
+            if (const auto* key = std::getenv(variable))
+                pc.apiKey = juce::String(key);
         }
     }
 

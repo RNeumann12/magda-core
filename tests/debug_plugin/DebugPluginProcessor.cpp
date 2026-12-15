@@ -3,6 +3,7 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <stdexcept>
@@ -43,6 +44,8 @@ class DebugPluginProcessor final : public juce::AudioProcessor {
               BusesProperties().withOutput("Output", juce::AudioChannelSet::stereo(), true)),
           faults_(Faults::fromEnvironment()) {
         ++liveInstances();
+        if (faults_.parameterFixtures)
+            addParameterFixtures();
         if (faults_.slowLoadMs > 0)
             juce::Thread::sleep(faults_.slowLoadMs);
     }
@@ -132,6 +135,44 @@ class DebugPluginProcessor final : public juce::AudioProcessor {
     }
 
   private:
+    void addParameterFixtures() {
+        addParameter(new juce::AudioParameterChoice({"fixture-choice", 1}, "Fixture Choice",
+                                                     {"Plate", "Hall", "Room"}, 0));
+        const auto addFloat = [this](const char* id, const char* name, auto format, auto parse) {
+            auto attributes = juce::AudioParameterFloatAttributes{}
+                                  .withStringFromValueFunction(format)
+                                  .withValueFromStringFunction(parse);
+            addParameter(new juce::AudioParameterFloat({id, 1}, name, {0.0f, 1.0f}, 0.0f, attributes));
+        };
+        constexpr float needle = 0.41337f;
+        const auto defaultParser = [](const juce::String&) { return 0.0f; };
+        addFloat("fixture-narrow", "Fixture Narrow",
+                 [needle](float value, int) -> juce::String {
+                     if (std::abs(value - needle) < 0.0002f)
+                         return "Needle";
+                     return value < needle ? "Lower" : "Upper";
+                 }, [needle](const juce::String& text) { return text == "Needle" ? needle : 0.0f; });
+        addFloat("fixture-repeat", "Fixture Repeated",
+                 [](float value, int) -> juce::String {
+                     return value < 0.2f || value > 0.8f ? "Repeat" : "Centre";
+                 }, [](const juce::String& text) { return text == "Repeat" ? 0.1f : 0.5f; });
+        addFloat("fixture-crossings", "Fixture Crossings",
+                 [](float value, int) {
+                     return juce::String(100.0f + 1000.0f * (1.0f - std::abs(2.0f * value - 1.0f)), 0) + " Hz";
+                 }, defaultParser);
+        addFloat("fixture-units", "Fixture Frequency",
+                 [](float value, int) {
+                     const auto frequency = 100.0f + 2000.0f * value;
+                     return frequency < 1000.0f ? juce::String(frequency, 0) + " Hz"
+                                                : juce::String(frequency / 1000.0f, 2) + " kHz";
+                 }, [](const juce::String& text) {
+                     if (!text.endsWithIgnoreCase("Hz"))
+                         return 0.0f;
+                     const auto frequency = text.getFloatValue() * (text.endsWithIgnoreCase("kHz") ? 1000.0f : 1.0f);
+                     return std::clamp((frequency - 100.0f) / 2000.0f, 0.0f, 1.0f);
+                 });
+    }
+
     const Faults faults_;
     double sampleRate_ = 44100.0;
     double phase_ = 0.0;

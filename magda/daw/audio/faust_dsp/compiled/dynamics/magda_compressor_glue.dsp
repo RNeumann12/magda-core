@@ -91,7 +91,7 @@ compress(l, r) = mixL(l, r), mixR(l, r);
 // Autogain compensates for compression-induced loss assuming peak signal
 // at 0 dBFS. Brouns' strength already encodes (1 - 1/ratio); reusing it
 // keeps the formula consistent with the FBFF/RMS gain calculators.
-autogainDb = autogain * (-(thresholdDb * strength));
+autogainDb = autogain * (0.0 - thresholdDb * strength);
 
 // Soft-limit is a safety ceiling; Output gain comes after so the
 // user-facing Output knob is uncapped (see magda_compressor.dsp for the

@@ -118,9 +118,17 @@ void AudioIOService::open() {
 }
 
 juce::String AudioIOService::apply(const AudioIOSettings& settings) {
+    const auto previous = openSettings();
     auto error = openFitted(fit(settings));
     if (error.isNotEmpty()) {
         log("could not apply " + juce::String(settings.outputInterface) + ": " + error);
+        if (previous.backend.empty()) {
+            manager_.closeAudioDevice();
+        } else {
+            const auto rollback = openFitted(previous);
+            if (rollback.isNotEmpty())
+                error += "; previous interface could not be restored: " + rollback;
+        }
         return error;
     }
 
@@ -209,6 +217,8 @@ AudioIOControl::Status AudioIOService::status() const {
         status.deviceOpen = device->isOpen();
         status.sampleRate = device->getCurrentSampleRate();
         status.bufferSize = device->getCurrentBufferSizeSamples();
+        status.inputLatencySamples = device->getInputLatencyInSamples();
+        status.outputLatencySamples = device->getOutputLatencyInSamples();
     }
     status.cpuWindow = callbackLoad_.window();
     status.cpuUsage = status.cpuWindow.total();

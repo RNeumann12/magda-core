@@ -249,14 +249,19 @@ void FooterBar::resized() {
     auto bounds = getLocalBounds();
 
     // Center the view mode buttons horizontally; registered modes sit apart, to their right
-    int totalButtonsWidth = NUM_MODES * BUTTON_SIZE + (NUM_MODES - 1) * BUTTON_SPACING;
+    constexpr int modeGap = 6;
+    int totalButtonsWidth = (NUM_MODES - 1) * modeGap;
+    for (const auto& button : modeButtons)
+        totalButtonsWidth += button->getLabelledWidth();
     int startX = (bounds.getWidth() - totalButtonsWidth) / 2;
 
     int buttonY = (bounds.getHeight() - BUTTON_SIZE) / 2;
 
-    for (int i = 0; i < NUM_MODES; ++i) {
-        int buttonX = startX + i * (BUTTON_SIZE + BUTTON_SPACING);
-        modeButtons[static_cast<size_t>(i)]->setBounds(buttonX, buttonY, BUTTON_SIZE, BUTTON_SIZE);
+    int modeX = startX;
+    for (const auto& button : modeButtons) {
+        const int width = button->getLabelledWidth();
+        button->setBounds(modeX, buttonY, width, BUTTON_SIZE);
+        modeX += width + modeGap;
     }
 
     int buttonX = startX + totalButtonsWidth + BUTTON_SPACING;
@@ -356,7 +361,6 @@ void FooterBar::setupButtons() {
         const char* data;
         int size;
         ViewMode mode;
-        const char* name;
         const char* tooltipKey;
         juce::Colour accent;
         int commandId;
@@ -364,24 +368,27 @@ void FooterBar::setupButtons() {
 
     const std::array<IconData, NUM_MODES> icons = {{
         {BinaryData::iconsessionboldm_svg, BinaryData::iconsessionboldm_svgSize, ViewMode::Live,
-         "Session", "footer.tooltip.session", ActiveTheme::getColour(ActiveTheme::ACCENT_POSITIVE),
+         "footer.tooltip.session", ActiveTheme::getColour(ActiveTheme::ACCENT_POSITIVE),
          CommandIDs::showLiveView},
         {BinaryData::iconarrangementboldm_svg, BinaryData::iconarrangementboldm_svgSize,
-         ViewMode::Arrange, "Arrangement", "footer.tooltip.arrangement",
+         ViewMode::Arrange, "footer.tooltip.arrangement",
          ActiveTheme::getColour(ActiveTheme::ACCENT_ATTENTION), CommandIDs::showArrangeView},
-        {BinaryData::iconmixboldm_svg, BinaryData::iconmixboldm_svgSize, ViewMode::Mix, "Mix",
+        {BinaryData::iconmixboldm_svg, BinaryData::iconmixboldm_svgSize, ViewMode::Mix,
          "footer.tooltip.mix", ActiveTheme::getColour(ActiveTheme::ACCENT_MODULATION),
          CommandIDs::showMixView},
     }};
 
     for (size_t i = 0; i < NUM_MODES; ++i) {
         // Create button using RAII wrapper
-        modeButtons[i] = magda::ManagedChild<SvgButton>::create(icons[i].name, icons[i].data,
-                                                                static_cast<size_t>(icons[i].size));
+        modeButtons[i] = magda::ManagedChild<SvgButton>::create(
+            tr(icons[i].tooltipKey), icons[i].data, static_cast<size_t>(icons[i].size));
 
         modeButtons[i]->setTooltip(tr(icons[i].tooltipKey));
+        modeButtons[i]->setLabelVisible(true);
+        modeButtons[i]->setWantsKeyboardFocus(true);
         InfoLine::setCommand(*modeButtons[i], icons[i].commandId);
         modeButtons[i]->setClickingTogglesState(false);
+        modeButtons[i]->setToggleable(true);
         modeButtons[i]->onClick = [mode = icons[i].mode]() {
             ViewModeController::getInstance().setViewMode(mode);
         };
@@ -460,7 +467,7 @@ void FooterBar::updateButtonStates() {
 
     for (size_t i = 0; i < NUM_MODES; ++i) {
         bool isActive = (modes[i] == currentMode);
-        modeButtons[i]->setActive(isActive);
+        modeButtons[i]->setToggleState(isActive, juce::dontSendNotification);
         modeButtons[i]->setEnabled(controller.canSwitchTo(modes[i]));
     }
 

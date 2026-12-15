@@ -5,6 +5,10 @@
 
 #include "../../layout/LayoutConfig.hpp"
 #include "../../themes/ActiveTheme.hpp"
+#include "core/TrackManager.hpp"
+#include "engine/AudioEngine.hpp"
+#include "project/ProjectManager.hpp"
+#include "ui/state/MixedMeterGrid.hpp"
 
 namespace magda {
 
@@ -194,6 +198,28 @@ void GridOverlayComponent::drawSecondsGrid(juce::Graphics& g, juce::Rectangle<in
 void GridOverlayComponent::drawBarsBeatsGrid(juce::Graphics& g, juce::Rectangle<int> area) {
     auto& layout = LayoutConfig::getInstance();
     const int minPixelSpacing = layout.minGridPixelSpacing;
+
+    const auto& project = ProjectManager::getInstance().getCurrentProjectInfo();
+    if (!project.meterChanges.empty() && currentZoom > 0.0) {
+        if (const auto* engine = TrackManager::getInstance().getAudioEngine()) {
+            if (const auto* map = engine->tempoMap()) {
+                const auto first = std::max(0.0, (area.getX() - leftPadding + scrollOffset) / currentZoom);
+                const auto last = std::min(timelineLength * tempoBPM / 60.0,
+                                           (area.getRight() - leftPadding + scrollOffset) / currentZoom);
+                using Kind = ArrangementGridTick::Kind;
+                forEachMixedMeterTick(project, *map, gridQuantize, currentZoom, minPixelSpacing,
+                                      first, last, [&](const ArrangementGridTick& tick) {
+                    const auto x = static_cast<float>(std::round(tick.beat * currentZoom) + leftPadding - scrollOffset);
+                    const bool bar = tick.kind == Kind::Bar;
+                    const bool beat = tick.kind == Kind::Beat;
+                    g.setColour(ActiveTheme::getColour(ActiveTheme::GRID_LINE).brighter(bar ? 0.4f : beat ? 0.2f : 0.05f));
+                    g.drawLine(x, static_cast<float>(area.getY()), x, static_cast<float>(area.getBottom()),
+                               bar ? 1.5f : beat ? 1.0f : 0.5f);
+                });
+                return;
+            }
+        }
+    }
 
     double markerIntervalBeats = 1.0;
 

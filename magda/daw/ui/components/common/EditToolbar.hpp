@@ -6,7 +6,6 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include <array>
-#include <functional>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -27,16 +26,13 @@ constexpr int kGap = 2;
 void styleButton(SvgButton& button);
 /** @brief The recessed well behind a button group. */
 void paintWell(juce::Graphics& g, juce::Rectangle<int> well);
-/** @brief A vertical divider between toolbar groups. */
-void paintDivider(juce::Graphics& g, int x, int toolbarHeight);
-
 /** @brief The wells and dividers a toolbar layout produced, for its paint(). */
 struct Decor {
     std::vector<juce::Rectangle<int>> wells;
-    std::vector<int> dividers;
+    std::vector<juce::Rectangle<int>> dividers;
 
     void clear();
-    void paint(juce::Graphics& g, int toolbarHeight) const;
+    void paint(juce::Graphics& g) const;
 };
 
 /**
@@ -48,10 +44,6 @@ class Row {
     enum class From { Left, Right };
 
     Row(Decor& decor, juce::Rectangle<int> bounds, int startX, From from);
-
-    /** Centres @p build's items in @p bounds; @p build runs twice, to measure then place. */
-    static void centred(Decor& decor, juce::Rectangle<int> bounds,
-                        const std::function<void(Row&)>& build);
 
     Row& button(juce::Component& component);
     Row& item(juce::Component& component, int width, int height);

@@ -1766,48 +1766,47 @@ void AIChatConsoleContent::resized() {
     constexpr int kChipMinWidth = 44;
     showWordmark_ = header.getWidth() >= kWordmarkWidth + kChipMinWidth + serverWidth;
     header.removeFromLeft(showWordmark_ ? kWordmarkWidth : 20);
-    const int labelWidth =
-        juce::jmin(header.getWidth() - serverWidth - 60,
-                   juce::roundToInt(juce::GlyphArrangement::getStringWidth(
-                       configStatusLabel_.getFont(), configStatusLabel_.getText())) +
-                       8);
+    const int labelWidth = juce::GlyphArrangement::getStringWidthInt(
+        configStatusLabel_.getFont(), configStatusLabel_.getText());
     modelChipBounds_ = header.removeFromLeft(
-        juce::jmin(juce::jmax(0, labelWidth) + 44, juce::jmax(0, header.getWidth() - serverWidth)));
+        juce::jmin(labelWidth + 50, juce::jmax(0, header.getWidth() - serverWidth)));
     configStatusLabel_.setBounds(modelChipBounds_.withTrimmedLeft(20).withTrimmedRight(22));
     if (showServer) {
         header.removeFromLeft(6);
         serverToggleButton_->setBounds(header.removeFromLeft(24).reduced(2));
     }
 
-    // Target chip, key hints and send sit in a row under the composer.
+    // Keep scope and Send together. Optional status has its own row beside the prompt.
     auto controls = bounds.removeFromBottom(44).reduced(10, 8);
-    composerBounds_ = bounds.removeFromBottom(84).reduced(10, 0);
+    const int composerHeight = juce::jlimit(48, 84, bounds.getHeight() / 3);
+    composerBounds_ = bounds.removeFromBottom(composerHeight).reduced(10, 0);
     inputBox_->setBounds(composerBounds_.reduced(8, 8).withTrimmedLeft(4));
 
     sendButton_.setBounds(controls.removeFromRight(28));
     controls.removeFromRight(8);
-    if (agentChip_.isVisible()) {
-        agentChip_.setBounds(controls.removeFromRight(juce::jlimit(
-            0,
-            juce::GlyphArrangement::getStringWidthInt(agentChip_.getFont(), agentChip_.getText()) +
-                8,
-            controls.getWidth() - 76)));
-        controls.removeFromRight(8);
-    }
-    if (analysisChip_.isVisible()) {
-        // Leaves the context chip its 60px minimum on a narrow console (#3117).
-        analysisChip_.setBounds(
-            controls.removeFromRight(juce::jlimit(0, 120, controls.getWidth() - 76)));
-        controls.removeFromRight(8);
+    if (agentChip_.isVisible() || analysisChip_.isVisible()) {
+        auto status = bounds.removeFromBottom(26).reduced(10, 2);
+        const auto placeStatus = [&](juce::Label& label, int limit) {
+            if (!label.isVisible())
+                return;
+            const int width =
+                juce::GlyphArrangement::getStringWidthInt(label.getFont(), label.getText()) + 8;
+            label.setBounds(status.removeFromLeft(juce::jmin(width, limit)));
+            status.removeFromLeft(4);
+        };
+        placeStatus(agentChip_, analysisChip_.isVisible() ? status.getWidth() / 2 : status.getWidth());
+        placeStatus(analysisChip_, status.getWidth());
     }
 
-    const int contextWidth = juce::jlimit(60, juce::jmax(60, controls.getWidth() / 2),
-                                          contextLabel_.getIdealWidth() + 30);
+    const int contextLimit =
+        controls.getWidth() >= 350 ? controls.getWidth() / 2 : controls.getWidth();
+    const int contextWidth =
+        juce::jmin(contextLimit, juce::jmax(60, contextLabel_.getIdealWidth() + 30));
     contextChipBounds_ = controls.removeFromLeft(contextWidth);
     auto chip = contextChipBounds_;
     contextIconBounds_ = chip.removeFromLeft(26);
     contextLabel_.setBounds(chip.withTrimmedRight(4));
-    hintsBounds_ = controls.withTrimmedLeft(12);
+    hintsBounds_ = controls.getWidth() >= 110 ? controls.withTrimmedLeft(12) : juce::Rectangle<int>{};
 
     bounds.removeFromBottom(10);
     chatHistory_.setBounds(bounds);

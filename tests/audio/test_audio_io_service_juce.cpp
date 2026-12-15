@@ -420,6 +420,20 @@ class AudioIOServiceTest final : public juce::UnitTest {
             expectEquals(active.inputLatencySamples, kInputLatency);
         }
 
+        beginTest("a failed change restores the previous open interface and saved choice");
+        {
+            const auto preferred = savedOn("Virtual", {6, 7}, {0, 1});
+            Rig rig(preferred);
+            rig.service->open();
+            const auto before = rig.service->openSettings();
+            expectEquals(juce::String(before.outputInterface), juce::String("Virtual"));
+            expect(rig.service->apply(savedOn("Broken", {}, {0, 1})).isNotEmpty());
+            expect(rig.service->openSettings() == before);
+            expect(rig.service->chosen() == preferred);
+            expect(rig.service->status().deviceOpen);
+            expectEquals(rig.service->status().inputLatencySamples, kInputLatency);
+        }
+
         beginTest("enumeration names backends, interfaces and channels without opening them");
         {
             Rig rig(std::nullopt);

@@ -188,6 +188,8 @@ class MainWindow::MainComponent : public juce::Component,
     // TrackManagerListener
     void tracksChanged() override;
     void trackPropertyChanged(int trackId) final;
+    void trackSelectionChanged(TrackId trackId) override;
+    void trackDevicesChanged(TrackId trackId) override;
 
     // MidiLearnCoordinatorListener
     void midiLearnStateChanged(const magda::ChainNodePath& path, int paramIndex,
@@ -277,6 +279,10 @@ class MainWindow::MainComponent : public juce::Component,
     int leftPanelWidth;
     int rightPanelWidth;
     int bottomPanelHeight;
+    bool preferLeftDock_ = true;
+    bool bottomPanelHeightPinned_ = false;
+    bool emptyDevicesCompact_ = false;
+    bool shouldCompactEmptyDevices() const;
 
     // MIDI editor fullscreen state (issue #1282): when on, bottomPanel
     // expands to the maximum height that still leaves the resizer

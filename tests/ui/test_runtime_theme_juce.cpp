@@ -139,7 +139,7 @@ class RuntimeThemeTest final : public juce::UnitTest {
         expect(icon != nullptr);
         if (icon) {
             magda::ActiveTheme::applyToSvgIcon(*icon);
-            juce::Image image(juce::Image::ARGB, 10, 10, true);
+            juce::Image image(juce::Image::ARGB, 10, 10, true, juce::SoftwareImageType());
             juce::Graphics graphics(image);
             icon->drawWithin(graphics, {0.0f, 0.0f, 10.0f, 10.0f},
                              juce::RectanglePlacement::stretchToFit, 1.0f);
@@ -163,7 +163,7 @@ class RuntimeThemeTest final : public juce::UnitTest {
         expect(transportIcon != nullptr);
         if (transportIcon) {
             magda::ActiveTheme::applyToSvgIcon(*transportIcon);
-            juce::Image image(juce::Image::ARGB, 8, 1, true);
+            juce::Image image(juce::Image::ARGB, 8, 1, true, juce::SoftwareImageType());
             juce::Graphics graphics(image);
             transportIcon->drawWithin(graphics, {0.0f, 0.0f, 8.0f, 1.0f},
                                       juce::RectanglePlacement::stretchToFit, 1.0f);
@@ -200,7 +200,7 @@ class RuntimeThemeTest final : public juce::UnitTest {
         expect(sharedIcon != nullptr);
         if (sharedIcon) {
             magda::ActiveTheme::applyToSvgIcon(*sharedIcon);
-            juce::Image image(juce::Image::ARGB, 14, 1, true);
+            juce::Image image(juce::Image::ARGB, 14, 1, true, juce::SoftwareImageType());
             juce::Graphics graphics(image);
             sharedIcon->drawWithin(graphics, {0.0f, 0.0f, 14.0f, 1.0f},
                                    juce::RectanglePlacement::stretchToFit, 1.0f);
@@ -237,7 +237,7 @@ class RuntimeThemeTest final : public juce::UnitTest {
                                                  magda::ActiveTheme::ICON_TRANSPORT,
                                                  magda::ActiveTheme::TEXT_BRIGHT);
 
-        juce::Image inactiveImage(juce::Image::ARGB, 3, 1, true);
+        juce::Image inactiveImage(juce::Image::ARGB, 3, 1, true, juce::SoftwareImageType());
         juce::Graphics inactiveGraphics(inactiveImage);
         statefulButton.paintButton(inactiveGraphics, false, false);
         expect(inactiveImage.getPixelAt(0, 0).getARGB() == 0xFF080808);
@@ -245,7 +245,7 @@ class RuntimeThemeTest final : public juce::UnitTest {
         expect(inactiveImage.getPixelAt(2, 0).getARGB() == 0xFF909090);
 
         statefulButton.setActive(true);
-        juce::Image activeImage(juce::Image::ARGB, 3, 1, true);
+        juce::Image activeImage(juce::Image::ARGB, 3, 1, true, juce::SoftwareImageType());
         juce::Graphics activeGraphics(activeImage);
         statefulButton.paintButton(activeGraphics, false, false);
         expect(activeImage.getPixelAt(0, 0).getARGB() == 0xFF4DA3FF);
@@ -265,14 +265,14 @@ class RuntimeThemeTest final : public juce::UnitTest {
         magda::ActiveTheme::setActivePalette(lightLikePalette);
 
         statefulButton.setActive(false);
-        juce::Image lightInactiveImage(juce::Image::ARGB, 3, 1, true);
+        juce::Image lightInactiveImage(juce::Image::ARGB, 3, 1, true, juce::SoftwareImageType());
         juce::Graphics lightInactiveGraphics(lightInactiveImage);
         statefulButton.paintButton(lightInactiveGraphics, false, false);
         expect(lightInactiveImage.getPixelAt(0, 0).getARGB() == 0xFFF2F2F2);
         expect(lightInactiveImage.getPixelAt(1, 0).getARGB() == 0xFF303030);
 
         statefulButton.setActive(true);
-        juce::Image lightActiveImage(juce::Image::ARGB, 3, 1, true);
+        juce::Image lightActiveImage(juce::Image::ARGB, 3, 1, true, juce::SoftwareImageType());
         juce::Graphics lightActiveGraphics(lightActiveImage);
         statefulButton.paintButton(lightActiveGraphics, false, false);
         expect(lightActiveImage.getPixelAt(0, 0).getARGB() == 0xFF1769CC);
@@ -297,7 +297,7 @@ class RuntimeThemeTest final : public juce::UnitTest {
                                              magda::ActiveTheme::ICON_NEUTRAL,
                                              magda::ActiveTheme::ICON_ON_ACCENT);
         dualButton.setActive(true);
-        juce::Image dualActiveImage(juce::Image::ARGB, 1, 1, true);
+        juce::Image dualActiveImage(juce::Image::ARGB, 1, 1, true, juce::SoftwareImageType());
         juce::Graphics dualActiveGraphics(dualActiveImage);
         dualButton.paintButton(dualActiveGraphics, false, false);
         expect(dualActiveImage.getPixelAt(0, 0).getARGB() == 0xFF202020);

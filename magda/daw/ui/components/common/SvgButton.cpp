@@ -146,6 +146,18 @@ void SvgButton::updateSvgData(const char* svgData, size_t svgDataSize) {
     repaint();  // Trigger repaint with new icon
 }
 
+void SvgButton::setLabelVisible(bool visible) {
+    if (labelVisible_ != visible) {
+        labelVisible_ = visible;
+        repaint();
+    }
+}
+
+int SvgButton::getLabelledWidth() const {
+    auto font = FontManager::getInstance().getUIFont(11.0f);
+    return 32 + juce::GlyphArrangement::getStringWidthInt(font, getButtonText());
+}
+
 void SvgButton::paintButton(juce::Graphics& g, bool shouldDrawButtonAsHighlighted,
                             bool shouldDrawButtonAsDown) {
     if (getWidth() < 1 || getHeight() < 1)
@@ -295,8 +307,18 @@ void SvgButton::paintButton(juce::Graphics& g, bool shouldDrawButtonAsHighlighte
                                borderThickness);
     }
 
-    // Calculate icon bounds (centered with some padding)
-    auto bounds = getLocalBounds().toFloat().reduced(iconPadding);
+    auto bounds = getLocalBounds().toFloat();
+    if (labelVisible_ && getWidth() >= getLabelledWidth()) {
+        bounds.removeFromLeft(4.0f);
+        auto glyph = bounds.removeFromLeft(20.0f);
+        bounds.removeFromLeft(3.0f);
+        g.setColour((isActive ? hover : iconColor).withMultipliedAlpha(isEnabled() ? 1.0f : 0.6f));
+        g.setFont(FontManager::getInstance().getUIFont(11.0f));
+        g.drawText(getButtonText(), bounds.withTrimmedRight(5.0f),
+                   juce::Justification::centredLeft);
+        bounds = glyph;
+    }
+    bounds = bounds.reduced(iconPadding);
 
     // Create a copy of the drawable, tint the glyph with the state colour, and
     // theme the remaining artwork.
@@ -307,6 +329,10 @@ void SvgButton::paintButton(juce::Graphics& g, bool shouldDrawButtonAsHighlighte
     float opacity = isEnabled() ? 1.0f : 0.25f;
     if (!bounds.isEmpty())
         iconCopy->drawWithin(g, bounds, juce::RectanglePlacement::centred, opacity);
+    if (hasKeyboardFocus(false)) {
+        g.setColour(ActiveTheme::getColour(ActiveTheme::ACCENT_PRIMARY));
+        g.drawRoundedRectangle(bgBounds.reduced(1.0f), radius, 1.0f);
+    }
 }
 
 juce::Colour SvgButton::onBackground() const {

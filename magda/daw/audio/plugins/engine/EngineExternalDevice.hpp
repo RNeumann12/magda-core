@@ -101,6 +101,7 @@ class EngineExternalDevice final : public magda::engine::EngineDevice {
      * Empty for a slot with no live parameter and for the wrapper pair.
      */
     juce::String parameterText(int slot, float normalised) const;
+    std::optional<float> parameterValueForText(int slot, const juce::String& text) const;
 
     /**
      * @brief Every parameter the instance reports, at the values it holds now.

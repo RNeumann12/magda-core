@@ -9,6 +9,7 @@
 #include "core/Config.hpp"
 #include "core/DrumGridPads.hpp"
 #include "core/PluginCapabilities.hpp"
+#include "core/PluginHostingMode.hpp"
 #include "core/PluginParameterConfigStore.hpp"
 #include "plugin_manager/ExternalPluginLookup.hpp"
 #include "plugin_manager/ExternalPluginState.hpp"
@@ -327,6 +328,11 @@ bool isRegisteredDevice(const juce::String& pluginId) {
 ExternalPluginResolution resolveEngineExternalPlugin(const magda::DeviceInfo& device,
                                                      const ExternalPluginServices& services) {
     ExternalPluginResolution resolved{.planDevice = device};
+
+    if (externalPluginsDisabled()) {
+        resolved.failure = "external plugin \"" + device.name + "\" held in plug-in recovery mode";
+        return resolved;
+    }
 
     if (services.formats == nullptr || services.knownPlugins == nullptr) {
         // Named per device, so a project's worth of these stays attributable.

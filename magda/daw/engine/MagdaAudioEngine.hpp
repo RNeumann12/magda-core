@@ -76,6 +76,7 @@ class MagdaAudioEngine final : public AudioEngine,
     void setPhaseSource(PhaseSource* source) override;
     bool isWaitingForPhase() const override;
     void setTimeSignature(int numerator, int denominator) override;
+    void setMeterChanges(const std::vector<ProjectMeterChange>& changes) override;
     void getTimeSignature(int& numerator, int& denominator) const override;
     const TempoMap* tempoMap() const override;
     void setLooping(bool enabled) override;

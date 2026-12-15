@@ -120,6 +120,8 @@ if ($vcSignature.Status -ne "Valid" -or
 }
 Write-Host "vc redist: $((Get-Item $vcRedist).VersionInfo.FileVersion)"
 
+& (Join-Path $PSScriptRoot 'write-nsis-payload.ps1') -StageDir $StageDir
+
 # --- confirm the cert is present (waiting for SimplySign login if asked) ----
 # The cert only appears once SimplySign Desktop is logged in. With -WaitMinutes
 # > 0 the script parks and polls so a release job can be dispatched before you

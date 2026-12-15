@@ -1619,6 +1619,11 @@ bool SessionView::isPinnedColumn(int trackIndex) const {
            trackIndex < static_cast<int>(trackColumnWidths_.size());
 }
 
+bool SessionView::isReturnColumn(int trackIndex) const {
+    return trackIndex >= firstReturnIndex_ &&
+           trackIndex < static_cast<int>(visibleTrackIds_.size());
+}
+
 int SessionView::getTrackX(int trackIndex) const {
     const bool pinned = isPinnedColumn(trackIndex);
     int x = pinned ? trackHeaderScrollOffset + scrollingAreaWidth_ + PINNED_SPACER_WIDTH : 0;
@@ -1637,10 +1642,14 @@ int SessionView::getScrollingTracksWidth() const {
 }
 
 int SessionView::getPinnedSectionWidth() const {
-    if (!isPinnedColumn(firstPinnedIndex_))
+    return getTrailingSectionWidth(firstPinnedIndex_);
+}
+
+int SessionView::getTrailingSectionWidth(int firstColumn) const {
+    if (firstColumn >= static_cast<int>(trackColumnWidths_.size()))
         return 0;
     int total = PINNED_SPACER_WIDTH;
-    for (int i = firstPinnedIndex_; i < static_cast<int>(trackColumnWidths_.size()); ++i)
+    for (int i = firstColumn; i < static_cast<int>(trackColumnWidths_.size()); ++i)
         total += trackColumnWidths_[i] + TRACK_SEPARATOR_WIDTH;
     return total;
 }
@@ -1670,8 +1679,8 @@ int SessionView::getTrackIndexAtX(int x) const {
 }
 
 int SessionView::headerDragSectionEnd() const {
-    return isPinnedColumn(headerDragIndex_) ? static_cast<int>(visibleTrackIds_.size())
-                                            : firstPinnedIndex_;
+    return isReturnColumn(headerDragIndex_) ? static_cast<int>(visibleTrackIds_.size())
+                                            : firstReturnIndex_;
 }
 
 bool SessionView::isSeparatorColumn(int column) const {
@@ -1751,7 +1760,8 @@ void SessionView::rebuildTracks() {
         addTrackRecursive(trackId);
     }
 
-    firstPinnedIndex_ = static_cast<int>(visibleTrackIds_.size());
+    firstReturnIndex_ = static_cast<int>(visibleTrackIds_.size());
+    firstPinnedIndex_ = firstReturnIndex_;
     for (const auto trackId : pinnedStripOrder(trackManager.getTracks(), currentViewMode_))
         visibleTrackIds_.push_back(trackId);
 
@@ -2129,8 +2139,8 @@ void SessionView::paintGroupStrips(juce::Graphics& g) {
 
 void SessionView::updateTrackShades() {
     auto order = visibleTrackIds_;
-    if (isPinnedColumn(firstPinnedIndex_))
-        order.insert(order.begin() + firstPinnedIndex_, INVALID_TRACK_ID);
+    if (isReturnColumn(firstReturnIndex_))
+        order.insert(order.begin() + firstReturnIndex_, INVALID_TRACK_ID);
     trackShades_ = trackShades(order);
 
     for (size_t i = 0; i < trackHeaders.size() && i < visibleTrackIds_.size(); ++i)
@@ -2284,7 +2294,6 @@ void SessionView::resized() {
     };
 
     const int sceneRowHeight = CLIP_SLOT_HEIGHT + CLIP_SLOT_MARGIN;
-    const int gridWidth = getTotalTracksWidth();
     const int gridHeight = numScenes_ * sceneRowHeight + ADD_SCENE_BUTTON_HEIGHT;
     const int verticalBarWidth = ZoomScrollBar::DEFAULT_THICKNESS;
     const int mixerStripHeight =
@@ -2297,8 +2306,15 @@ void SessionView::resized() {
         gridHeight > juce::jmax(0, bounds.getHeight() - fixedRowsHeight);
     const int trackAreaWidth =
         juce::jmax(0, bounds.getWidth() - SCENE_BUTTON_WIDTH - TRACK_SEPARATOR_WIDTH);
-    const bool needsHorizontalScrollBar =
-        gridWidth > juce::jmax(0, trackAreaWidth - (needsVerticalScrollBar ? verticalBarWidth : 0));
+    const int gridViewportWidth =
+        juce::jmax(0, trackAreaWidth - (needsVerticalScrollBar ? verticalBarWidth : 0));
+    const int regularColumnRoom = firstReturnIndex_ > 0 ? DEFAULT_CLIP_SLOT_WIDTH : 0;
+    firstPinnedIndex_ = getTrailingSectionWidth(firstReturnIndex_) + regularColumnRoom <=
+                                gridViewportWidth
+                            ? firstReturnIndex_
+                            : static_cast<int>(visibleTrackIds_.size());
+    const int gridWidth = getTotalTracksWidth();
+    const bool needsHorizontalScrollBar = gridWidth > gridViewportWidth;
     const int pinnedWidth = getPinnedSectionWidth();
 
     // Bottom up: mixer strips, I/O, sends, stop row.
@@ -3120,10 +3136,10 @@ void SessionView::calculateHeaderDropTarget(int mouseX) {
     const auto* dragged = TrackManager::getInstance().getTrack(visibleTrackIds_[headerDragIndex_]);
     if (dragged != nullptr && dragged->type == TrackType::Chord)
         return;
-    const bool draggingPinned = isPinnedColumn(headerDragIndex_);
+    const bool draggingReturn = isReturnColumn(headerDragIndex_);
 
     for (int i = 0; i < numTracks; ++i) {
-        if (i == headerDragIndex_ || isPinnedColumn(i) != draggingPinned)
+        if (i == headerDragIndex_ || isReturnColumn(i) != draggingReturn)
             continue;
         int x = getTrackX(i);
         int w = trackColumnWidths_[i];
@@ -3146,9 +3162,8 @@ void SessionView::calculateHeaderDropTarget(int mouseX) {
         }
     }
     const int sectionEnd = headerDragSectionEnd();
-    const int sectionRight = draggingPinned || sectionEnd == 0
-                                 ? getTrackX(numTracks - 1) + trackColumnWidths_.back()
-                                 : getScrollingTracksWidth();
+    const int last = sectionEnd - 1;
+    const int sectionRight = getTrackX(last) + trackColumnWidths_[last] + TRACK_SEPARATOR_WIDTH;
     if (mouseX > sectionRight) {
         headerDropType_ = HeaderDropType::BetweenTracks;
         headerDropIndex_ = sectionEnd;

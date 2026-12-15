@@ -130,6 +130,13 @@ class HandoffRing {
                written_.load(std::memory_order_acquire);
     }
 
+    /// Advances whenever the reader releases or discards a block: a waiter that sees it stand
+    /// still knows the callback is not calling back, rather than slow to drain.
+    std::uint64_t readerProgress() const {
+        return released_.load(std::memory_order_acquire) +
+               discards_.load(std::memory_order_acquire);
+    }
+
     /// Reader: whether the writer has published @p block or a later one, so the ahead side's
     /// state has moved past it.
     bool reached(std::uint64_t block) const {

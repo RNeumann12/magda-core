@@ -5,6 +5,7 @@
 
 #include <juce_audio_basics/juce_audio_basics.h>
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -61,7 +62,8 @@ class MixAnalysisInput {
     /// Master-style fingerprint of one finished buffer (true-peak + tonal +
     /// spectral + whole-song correlation/width).
     static MixAnalysisData::Track fingerprint(const juce::AudioBuffer<float>& buf, double sr,
-                                              const juce::String& name, const std::string& role);
+                                              const juce::String& name, const std::string& role,
+                                              const std::function<void()>& checkpoint = {});
 };
 
 }  // namespace magda::daw::audio

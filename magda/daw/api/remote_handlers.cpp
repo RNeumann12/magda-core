@@ -39,6 +39,7 @@
 #include "../core/TrackPropertyCommands.hpp"
 #include "../core/TrackTypes.hpp"
 #include "../project/ProjectInfo.hpp"
+#include "../project/serialization/ProjectSerializer.hpp"
 #include "automation_api.hpp"
 #include "clip_api.hpp"
 #include "device_api.hpp"
@@ -46,6 +47,7 @@
 #include "groove_api.hpp"
 #include "magda_api.hpp"
 #include "midi_api.hpp"
+#include "plugin_api.hpp"
 #include "project_api.hpp"
 #include "remote_diagnostics.hpp"
 #include "remote_engine_jobs.hpp"
@@ -996,6 +998,12 @@ HandlerResult engineRenderRange(MagdaApi& api, const juce::var& input,
     request.tailSeconds = static_cast<double>(input["tailSeconds"]);
     request.range = {{startBeat}, {endBeat}};
 
+    RenderMeasurementSource measurement{.file = *destination,
+                                        .startBeat = startBeat, .endBeat = endBeat,
+                                        .tailSeconds = request.tailSeconds.value_or(0.0),
+                                        .trackEffects = request.useTrackEffects,
+                                        .masterEffects = request.useMasterPlugins,
+                                        .normalised = request.shouldNormalise};
     auto jobs = context.jobsOwner;
     auto revision = context.revisionOwner;
     const auto owner = context.clientId;
@@ -1005,8 +1013,8 @@ HandlerResult engineRenderRange(MagdaApi& api, const juce::var& input,
             if (jobs)
                 jobs->reportProgress(jobId, std::clamp(progress, 0.0, 1.0));
         },
-        [jobs, revision, temporary, jobId, owner, format,
-         overwriteExisting](EngineJobResult result) {
+        [jobs, revision, temporary, jobId, owner, format, measurement,
+         overwriteExisting](EngineJobResult result) mutable {
             if (!jobs)
                 return;
             const auto currentRevision =
@@ -1021,6 +1029,15 @@ HandlerResult engineRenderRange(MagdaApi& api, const juce::var& input,
                            currentRevision);
                 return;
             }
+            Error lookupError;
+            const auto running = jobs->get(jobId, owner, allScopes(), lookupError);
+            if (!running || isTerminal(running->state))
+                return;
+            if (running->acceptedRevision != currentRevision) {
+                jobs->fail(jobId, {ErrorCode::Conflict, "project changed during render", {}},
+                           currentRevision);
+                return;
+            }
             if (temporary->getTargetFile().existsAsFile() && !overwriteExisting) {
                 jobs->fail(jobId, {ErrorCode::Conflict, "render destination now exists", {}},
                            currentRevision);
@@ -1031,9 +1048,10 @@ HandlerResult engineRenderRange(MagdaApi& api, const juce::var& input,
                            currentRevision);
                 return;
             }
+            measurement.size = measurement.file.getSize();
+            measurement.modified = measurement.file.getLastModificationTime();
             jobs->complete(jobId, engineArtifactResult("render_range", format), currentRevision,
-                           {{.kind = "audio", .mediaType = mediaType(format)}});
-            Error lookupError;
+                           {{.kind = "audio", .mediaType = mediaType(format)}}, std::move(measurement));
             const auto completed = jobs->get(jobId, owner, allScopes(), lookupError);
             if (!completed || completed->state != RemoteJobState::Completed)
                 temporary->getTargetFile().deleteFile();
@@ -1377,6 +1395,16 @@ HandlerResult projectOpen(MagdaApi& api, const juce::var& input, const RequestCo
     options.allowUnavailableDevices = input["unavailableDevicePolicy"].toString() == "allow";
     for (const auto& device : api.devices().getCatalog())
         options.availableDeviceCatalogIds.push_back(device.catalogId);
+    // A project may use a scanned format hidden by the browser's plugin preferences.
+    for (const auto& plugin : api.plugins().getAllExternalPlugins())
+        options.availableDeviceCatalogIds.push_back(plugin.pluginId);
+    if (source->hasFileExtension(".tracktionedit")) {
+        auto waveform = std::make_shared<WaveformImportOptions>(waveformImportOptions(api, input));
+        // The catalogue hides an LV2 behind a VST3 of the same name; the import can still load it.
+        for (const auto& plugin : waveform->knownPlugins)
+            options.availableDeviceCatalogIds.push_back(plugin.pluginId);
+        options.waveform = std::move(waveform);
+    }
     options.cancelled = cancelled;
 
     auto jobs = context.jobsOwner;
@@ -1423,7 +1451,7 @@ HandlerResult projectSaveAs(MagdaApi& api, const juce::var& input, const Request
                               .ownerClientId = context.clientId,
                               .requiredScope = Scope::Edit,
                               .acceptedRevision = context.revision,
-                              .revisionPolicy = JobRevisionPolicy::StableUntilCompletion,
+                              .revisionPolicy = JobRevisionPolicy::CheckAtStartOnly,
                               .projectBound = true,
                               .cancellable = true},
                              [cancelled] { cancelled->store(true, std::memory_order_release); });
@@ -1438,14 +1466,24 @@ HandlerResult projectSaveAs(MagdaApi& api, const juce::var& input, const Request
     options.cancelled = cancelled;
     auto jobs = context.jobsOwner;
     auto revision = context.revisionOwner;
+    const auto acceptedRevision = context.revision;
+    auto checkedAtCommit = std::make_shared<std::atomic_bool>(false);
+    options.mayCommit = [revision, acceptedRevision, checkedAtCommit] {
+        const bool unchanged = !revision || revision->load(std::memory_order_acquire) == acceptedRevision;
+        checkedAtCommit->store(unchanged, std::memory_order_release);
+        return unchanged;
+    };
     auto* projectApi = &project;
     projectApi->saveProjectAsAsync(
         *destination, std::move(options),
-        [jobs, revision, jobId](ProjectFileOperationResult result) {
+        [jobs, revision, jobId, acceptedRevision, checkedAtCommit](ProjectFileOperationResult result) {
             if (!jobs)
                 return;
             const auto currentRevision =
                 revision ? revision->load(std::memory_order_acquire) : INITIAL_REVISION;
+            if (result.status == ProjectFileOperationStatus::Succeeded &&
+                !checkedAtCommit->load(std::memory_order_acquire) && currentRevision != acceptedRevision)
+                result.status = ProjectFileOperationStatus::Conflict;
             if (result.status == ProjectFileOperationStatus::Succeeded)
                 jobs->complete(jobId, projectFileJobResult(result), currentRevision);
             else
@@ -3474,8 +3512,15 @@ HandlerResult devicesListParameters(MagdaApi& api, const juce::var& input, const
         return HandlerResult::fail(ErrorCode::NotFound, "no device at devicePath");
 
     const auto query = input["query"].toString();
+    const auto dtos = makeDeviceParameterDtos(*device, *path);
+    // A hosted plugin is instantiated after devices.add returns; until then there is nothing
+    // to describe, and an empty list would read as "this plugin has no controls".
+    if (dtos.empty() && device->format != PluginFormat::Internal)
+        return HandlerResult::fail(ErrorCode::Conflict,
+                                   "the plugin instance is still loading (or failed to load); "
+                                   "retry in a second");
     std::vector<juce::var> items;
-    for (const auto& parameter : makeDeviceParameterDtos(*device, *path))
+    for (const auto& parameter : dtos)
         if (query.isEmpty() || parameter.name.containsIgnoreCase(query))
             items.push_back(toJson(parameter));
     return HandlerResult::ok(pagedJsonArray(items, input));

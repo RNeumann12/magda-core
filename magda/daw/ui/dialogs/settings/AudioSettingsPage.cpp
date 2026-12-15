@@ -716,6 +716,12 @@ int AudioSettingsPage::layOut(int width, bool apply) {
         return row;
     };
     const auto comboRow = [&](juce::Rectangle<int>& b, juce::Label& label, juce::Component& combo) {
+        if (b.getWidth() < 332) {
+            auto row = takeRow(b, kRowHeight + 20);
+            place(label, row.removeFromTop(20));
+            place(combo, row.reduced(0, 5));
+            return;
+        }
         auto row = takeRow(b);
         place(combo, row.removeFromRight(juce::jlimit(150, 230, row.getWidth() / 2)).reduced(0, 5));
         place(label, row);

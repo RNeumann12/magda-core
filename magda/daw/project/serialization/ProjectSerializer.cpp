@@ -6,6 +6,7 @@
 #include <juce_data_structures/juce_data_structures.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <functional>
 #include <map>
 #include <set>
@@ -124,7 +125,90 @@ void mapSamplerSources(const juce::var& tree,
 
 }  // namespace
 
+namespace {
+
+/// juce::JSON's string writer makes a heap String per character: ~9 s for a 140 MB project
+/// (2026-12-14). Same escapes, written as runs of bytes.
+void writeJsonString(juce::OutputStream& out, const juce::String& text) {
+    out.writeByte('"');
+    const char* run = text.toRawUTF8();
+    const char* p = run;
+    for (; *p != 0; ++p) {
+        const auto c = static_cast<unsigned char>(*p);
+        if (c >= 0x20 && c != '"' && c != '\\')
+            continue;
+        out.write(run, static_cast<size_t>(p - run));
+        run = p + 1;
+        switch (c) {
+            case '"': out.write("\\\"", 2); break;
+            case '\\': out.write("\\\\", 2); break;
+            case '\b': out.write("\\b", 2); break;
+            case '\f': out.write("\\f", 2); break;
+            case '\t': out.write("\\t", 2); break;
+            case '\r': out.write("\\r", 2); break;
+            case '\n': out.write("\\n", 2); break;
+            default: {
+                char escaped[8];
+                std::snprintf(escaped, sizeof(escaped), "\\u%04x", c);
+                out.write(escaped, 6);
+            }
+        }
+    }
+    out.write(run, static_cast<size_t>(p - run));
+    out.writeByte('"');
+}
+
+/// The layout of juce::JSON::toString(json, true), byte for byte; leaves other than strings
+/// (numbers, bools, null) are still formatted by JUCE.
+void writeJsonCompact(juce::OutputStream& out, const juce::var& value) {
+    if (value.isString()) {
+        writeJsonString(out, value.toString());
+    } else if (const auto* array = value.getArray()) {
+        out.writeByte('[');
+        for (int i = 0; i < array->size(); ++i) {
+            if (i > 0)
+                out.write(", ", 2);
+            writeJsonCompact(out, array->getReference(i));
+        }
+        out.writeByte(']');
+    } else if (auto* object = value.getDynamicObject()) {
+        out.writeByte('{');
+        const auto& properties = object->getProperties();
+        for (int i = 0; i < properties.size(); ++i) {
+            if (i > 0)
+                out.write(", ", 2);
+            writeJsonString(out, properties.getName(i).toString());
+            out.write(": ", 2);
+            writeJsonCompact(out, properties.getValueAt(i));
+        }
+        out.writeByte('}');
+    } else {
+        juce::JSON::writeToStream(out, value, true);
+    }
+}
+
+}  // namespace
+
+juce::String ProjectSerializer::toJsonText(const juce::var& json) {
+    juce::MemoryOutputStream text(1 << 20);
+    writeJsonCompact(text, json);
+    return text.toUTF8();
+}
+
 bool ProjectSerializer::saveToFile(const juce::File& file, const ProjectInfo& info) {
+    try {
+        return writeProjectJson(file, serializeProject(info, file));
+    } catch (const std::exception& e) {
+        lastError_ = "Exception while saving: " + juce::String(e.what());
+        return false;
+    } catch (...) {
+        lastError_ = "Unknown exception while saving";
+        return false;
+    }
+}
+
+bool ProjectSerializer::writeProjectJson(const juce::File& file, const juce::var& json,
+                                         int gzipLevel) {
     try {
         auto parentDir = file.getParentDirectory();
         if (!parentDir.createDirectory()) {
@@ -132,11 +216,9 @@ bool ProjectSerializer::saveToFile(const juce::File& file, const ProjectInfo& in
             return false;
         }
 
-        // Serialize to JSON
-        auto json = serializeProject(info, file);
-
-        // Convert to pretty-printed string
-        juce::String jsonString = juce::JSON::toString(json, true);
+        // Into one buffer, then compressed in a single write: the gzip stream deflates per write.
+        juce::MemoryOutputStream jsonText(1 << 20);
+        writeJsonCompact(jsonText, json);
 
         // Use temporary file for atomic/crash-safe writing
         // Write to temp file first, then atomically replace destination
@@ -152,9 +234,9 @@ bool ProjectSerializer::saveToFile(const juce::File& file, const ProjectInfo& in
                 return false;
             }
 
-            juce::GZIPCompressorOutputStream gzipStream(outputStream, 9);  // Max compression
+            juce::GZIPCompressorOutputStream gzipStream(outputStream, gzipLevel);
             // Write plain UTF-8 JSON text (no JUCE binary length prefix)
-            gzipStream.writeText(jsonString, false, false, nullptr);
+            gzipStream.write(jsonText.getData(), jsonText.getDataSize());
             gzipStream.flush();
             outputStream.flush();
         }
@@ -505,6 +587,24 @@ void ProjectSerializer::readProjectSettings(const ser::ObjectReader& in, Project
     } else if (in.has("timeSignature")) {
         in.fail("timeSignature", "expected a numerator and a denominator");
     }
+    const auto meters = in.get("meterChanges");
+    if (const auto* entries = meters.getArray()) {
+        double previous = 0.0;
+        for (const auto& entry : *entries) {
+            const ProjectMeterChange change{static_cast<double>(entry["startBeat"]),
+                static_cast<int>(entry["numerator"]), static_cast<int>(entry["denominator"])};
+            if (change.startBeat <= previous || change.startBeat > 1e8 || change.numerator < 1 ||
+                change.numerator > 32 || change.denominator < 1 || change.denominator > 32 ||
+                (change.denominator & (change.denominator - 1)) != 0) {
+                in.fail("meterChanges", "invalid or unordered time signature change");
+                break;
+            }
+            info.meterChanges.push_back(change);
+            previous = change.startBeat;
+        }
+    } else if (in.has("meterChanges")) {
+        in.fail("meterChanges", "expected an array");
+    }
     in.required("projectLength", info.projectLength);
     in.optional("sampleRate", info.sampleRate);
     info.timelineLengthBars = creationSettings.timelineLengthBars;
@@ -592,6 +692,14 @@ void ProjectSerializer::readProjectSettings(const ser::ObjectReader& in, Project
         zoom->required("scrollY", info.scrollY);
     }
     in.optional("activeView", info.activeView);
+    if (const auto selection = in.optionalObject("workspaceSelection")) {
+        auto& saved = info.workspaceSelection.emplace();
+        selection->readArray("tracks", saved.tracks);
+        selection->readArray("clips", saved.clips);
+        selection->optional("primaryTrack", saved.primaryTrack);
+        selection->optional("automationLane", saved.automationLane);
+        selection->optional("automationClip", saved.automationClip);
+    }
 }
 
 void ProjectSerializer::commitStaged(StagedProjectData& data) {
@@ -626,7 +734,40 @@ void ProjectSerializer::commitStaged(StagedProjectData& data) {
                 tm.ensureMixerAnalysisDeviceIdAbove(element.device.id);
             // Notify listeners so audio bridge creates plugins for master devices
             tm.notifyTrackDevicesChanged(MASTER_TRACK_ID);
+            if (data.applyMasterMix) {
+                tm.setTrackVolume(MASTER_TRACK_ID, data.masterTrack->volume);
+                tm.setTrackPan(MASTER_TRACK_ID, data.masterTrack->pan);
+            }
         }
+    }
+
+    auto& selection = SelectionManager::getInstance();
+    if (const auto& saved = data.info.workspaceSelection) {
+        auto& automation = AutomationManager::getInstance();
+        if (const auto* lane = automation.getLane(saved->automationLane)) {
+            if (const auto* clip = automation.getClip(saved->automationClip);
+                clip != nullptr && clip->laneId == lane->id)
+                selection.selectAutomationClip(clip->id, lane->id);
+            else
+                selection.selectAutomationLane(lane->id);
+        } else if (!saved->clips.empty()) {
+            std::unordered_set<ClipId> clips;
+            for (const auto id : saved->clips)
+                if (ClipManager::getInstance().getClip(id) != nullptr)
+                    clips.insert(id);
+            selection.selectClips(clips);
+        } else if (!saved->tracks.empty()) {
+            std::unordered_set<TrackId> tracks;
+            for (const auto id : saved->tracks)
+                if (TrackManager::getInstance().getTrack(id) != nullptr)
+                    tracks.insert(id);
+            if (tracks.size() > 1 && tracks.contains(saved->primaryTrack))
+                selection.selectTrack(saved->primaryTrack);
+            selection.selectTracks(tracks);
+        }
+    } else if (!data.tracks.empty()) {
+        // Projects saved before workspace selection open with their first track selected.
+        selection.selectTrack(data.tracks.front().id);
     }
 }
 
@@ -655,6 +796,17 @@ juce::var ProjectSerializer::serializeProject(const ProjectInfo& info,
     timeSigArray.add(info.timeSignatureNumerator);
     timeSigArray.add(info.timeSignatureDenominator);
     projectObj->setProperty("timeSignature", juce::var(timeSigArray));
+    if (!info.meterChanges.empty()) {
+        juce::Array<juce::var> meters;
+        for (const auto& change : info.meterChanges) {
+            juce::var item(new juce::DynamicObject());
+            item.getDynamicObject()->setProperty("startBeat", change.startBeat);
+            item.getDynamicObject()->setProperty("numerator", change.numerator);
+            item.getDynamicObject()->setProperty("denominator", change.denominator);
+            meters.add(item);
+        }
+        projectObj->setProperty("meterChanges", meters);
+    }
 
     projectObj->setProperty("projectLength", info.projectLength);
     projectObj->setProperty("sampleRate", info.sampleRate);
@@ -745,6 +897,26 @@ juce::var ProjectSerializer::serializeProject(const ProjectInfo& info,
     // Active view mode
     if (info.activeView != 1) {  // Only save if not default (Arrange)
         projectObj->setProperty("activeView", info.activeView);
+    }
+
+    if (const auto& saved = info.workspaceSelection) {
+        juce::var object(new juce::DynamicObject());
+        auto* selection = object.getDynamicObject();
+        juce::Array<juce::var> tracks;
+        for (const auto id : saved->tracks)
+            tracks.add(id);
+        juce::Array<juce::var> clips;
+        for (const auto id : saved->clips)
+            clips.add(id);
+        selection->setProperty("tracks", juce::var(std::move(tracks)));
+        selection->setProperty("clips", juce::var(std::move(clips)));
+        if (saved->primaryTrack != INVALID_TRACK_ID)
+            selection->setProperty("primaryTrack", saved->primaryTrack);
+        if (saved->automationLane != INVALID_AUTOMATION_LANE_ID)
+            selection->setProperty("automationLane", saved->automationLane);
+        if (saved->automationClip != INVALID_AUTOMATION_CLIP_ID)
+            selection->setProperty("automationClip", saved->automationClip);
+        projectObj->setProperty("workspaceSelection", object);
     }
 
     obj->setProperty("project", juce::var(projectObj));
@@ -879,12 +1051,6 @@ void ProjectSerializer::commitStagedData(std::vector<TrackInfo>& stagedTracks,
 
         // Update automation ID counters to avoid collisions
         automationManager.refreshIdCountersFromLanes();
-    }
-
-    // Select the first track so the UI has a valid selection after load. Done
-    // after the batch closes so panels exist and reflect the selection.
-    if (!stagedTracks.empty()) {
-        SelectionManager::getInstance().selectTrack(stagedTracks[0].id);
     }
 }
 

@@ -216,10 +216,29 @@ EngineSession::Result EngineSession::publish(std::shared_ptr<const RenderPlan> p
     // stopped calling back: what it never played is skipped when it resumes.
     if (renderAhead_ != nullptr && live_ != nullptr) {
         renderAhead_->setEpoch({});
+        // A callback that takes nothing for a few blocks is not calling back (detached for an
+        // offline render, device stopped): waiting the full limit then held the UI 250 ms.
+        const auto& reference = live_->executor.reference();
+        const auto blockMs = live_->context.sampleRate > 0.0
+                                 ? 1000.0 * live_->context.maxBlockSize / live_->context.sampleRate
+                                 : 12.0;
+        const auto stallLimit = std::chrono::milliseconds(
+            std::clamp(static_cast<int>(3.0 * blockMs) + 5, 10, 100));
         const auto deadline = std::chrono::steady_clock::now() + kRenderAheadDrainLimit;
-        while (!live_->executor.reference().handoffsDrained() &&
-               std::chrono::steady_clock::now() < deadline)
+        auto progress = reference.handoffReaderProgress();
+        auto lastMoved = std::chrono::steady_clock::now();
+        while (!reference.handoffsDrained()) {
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= deadline)
+                break;
+            if (const auto seen = reference.handoffReaderProgress(); seen != progress) {
+                progress = seen;
+                lastMoved = now;
+            } else if (now - lastMoved >= stallLimit) {
+                break;
+            }
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
     }
 
     published_.nonRealtimeReplace(prepared);

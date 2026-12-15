@@ -93,6 +93,7 @@ class TransportPanel : public juce::Component,
     // during playback) without touching the conversion base or other displays.
     void setLiveTempoDisplay(double bpm);
     void setTimeSignature(int numerator, int denominator);
+    void setTempoMap(const TempoMap* map);
     void setSnapEnabled(bool enabled);
     void setCountInMode(int mode);
     void setGridQuantize(bool autoGrid, int numerator, int denominator, bool isBars = false);
@@ -153,6 +154,8 @@ class TransportPanel : public juce::Component,
     juce::String getTooltip() override;
 
   private:
+    double secondsToBeats(double seconds) const;
+    double beatsToSeconds(double beats) const;
     void showCountInMenu();
     static juce::String countInModeLabel(int mode);
 
@@ -261,6 +264,7 @@ class TransportPanel : public juce::Component,
     // box was measured for, or shrinks back.
     void refitTimecodes();
     int timecodeBarDigits_ = daw::ui::transport::kMinTimecodeBarDigits;
+    int timecodeBeatLimit_ = DEFAULT_TIME_SIGNATURE_NUMERATOR;
     // Applies every themed text colour to the child value labels from the
     // active palette. Shared by initial setup and runtime theme changes.
     void applyThemedLabelColours();
@@ -292,6 +296,7 @@ class TransportPanel : public juce::Component,
     bool isPunchInEnabled = false;
     bool isPunchOutEnabled = false;
     double currentTempo = DEFAULT_BPM;
+    const TempoMap* tempoMap_ = nullptr;
     int timeSignatureNumerator = DEFAULT_TIME_SIGNATURE_NUMERATOR;
     int timeSignatureDenominator = DEFAULT_TIME_SIGNATURE_DENOMINATOR;
     int countInMode_ = 0;  // 0=none, 1=1bar, 2=2bars, 3=2beats, 4=1beat

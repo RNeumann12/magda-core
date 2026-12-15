@@ -40,6 +40,7 @@ class TrackMeasurementTap;
 namespace magda {
 
 class PhaseSource;
+struct ProjectMeterChange;
 
 struct SessionRecordingCapabilities {
     bool slotRecording = false;
@@ -329,6 +330,7 @@ class AudioEngine : public AudioEngineListener {
     virtual void setTempo(double bpm) = 0;
     virtual double getTempo() const = 0;
     virtual void setTimeSignature(int numerator, int denominator) = 0;
+    virtual void setMeterChanges(const std::vector<ProjectMeterChange>&) {}
     virtual void getTimeSignature(int& numerator, int& denominator) const = 0;
     /** Whether tempo automation drives the tempo; off plays the project tempo flat. */
     virtual void setTempoLaneFollowed(bool /*followed*/) {}
