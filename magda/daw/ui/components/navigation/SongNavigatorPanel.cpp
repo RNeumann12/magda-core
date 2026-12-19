@@ -3,6 +3,8 @@
 
 #include "SongNavigatorPanel.hpp"
 
+#include <bit>
+
 #include "../../../core/ClipInfo.hpp"
 #include "../../layout/LayoutConfig.hpp"
 #include "../../themes/ActiveTheme.hpp"
@@ -122,49 +124,40 @@ void SongNavigatorPanel::paint(juce::Graphics& g) {
     // Mini ruler band along the top, plus faint bar gridlines down the strip so
     // the navigator carries its own scale (no need to read it against the main
     // ruler above, which has a different zoom).
-    const double beatsPerBar = controller_ ? controller_->getState().tempo.beatsPerBar() : 4.0;
-    const double totalBars = totalBeats() / beatsPerBar;
-    if (!compact_) {
-        // Pick a "nice" bar step so labels stay readable (~one per 70px).
-        const int maxLabels = juce::jmax(1, getWidth() / 70);
-        const double rawStep = totalBars / maxLabels;
-        const int niceSteps[] = {1, 2, 4, 8, 16, 32, 64, 128, 256, 512};
-        int barStep = niceSteps[0];
-        for (int s : niceSteps) {
-            barStep = s;
-            if (s >= rawStep) {
-                break;
-            }
-        }
+    if (!compact_ && controller_) {
+        const auto& state = controller_->getState();
+        const int endBar = state.barPositionAt(totalBeats()).bar;
+        constexpr int labelSpacing = 70;
+        const auto maxLabels = juce::jmax(1, getWidth() / labelSpacing);
+        const auto barStep = static_cast<int>(
+            std::bit_ceil(static_cast<unsigned>(juce::jmax(1, (endBar + maxLabels - 1) / maxLabels))));
 
         g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER).withAlpha(0.5f));
         g.fillRect(0, 0, getWidth(), kRulerHeight);
         g.setFont(8.0f);
 
-        auto drawTick = [&](int barNumber, double beatPos) {
-            const int x = beatToX(beatPos);
-            if (x >= getWidth() - 2) {
-                return;
-            }
+        const auto drawTick = [&](int bar, int x) {
             g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER).withAlpha(0.6f));
             g.drawVerticalLine(x, static_cast<float>(kRulerHeight),
                                static_cast<float>(getHeight()));
             g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY).withAlpha(0.7f));
-            g.drawText(juce::String(barNumber), x + 2, 0, 40, kRulerHeight,
+            g.drawText(juce::String(bar + 1), x + 2, 0, 40, kRulerHeight,
                        juce::Justification::centredLeft);
         };
 
-        // The end of the project is bar (totalBars + 1) at the content's right
-        // edge (just before the gutter).
-        const int endBar = static_cast<int>(totalBars) + 1;
-        for (int bar = 1; bar < endBar; bar += barStep) {
-            // Don't crowd the final boundary label drawn below.
-            if (endBar - bar < barStep) {
-                continue;
+        const int lastX = beatToX(state.barStartBeat(endBar));
+        int previousX = beatToX(0.0);
+        drawTick(0, previousX);
+        for (int bar = barStep; bar < endBar; bar += barStep) {
+            const int x = beatToX(state.barStartBeat(bar));
+            // A short meter section can pack more bars into the same pixels.
+            if (x - previousX >= labelSpacing && lastX - x >= labelSpacing) {
+                drawTick(bar, x);
+                previousX = x;
             }
-            drawTick(bar, (bar - 1) * beatsPerBar);
         }
-        drawTick(endBar, totalBars * beatsPerBar);
+        if (endBar > 0 && lastX - previousX >= 40)
+            drawTick(endBar, lastX);
     }
 
     // Height is limited, so merge tracks onto a few lanes rather than one thin

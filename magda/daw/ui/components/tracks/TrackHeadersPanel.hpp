@@ -442,6 +442,7 @@ class TrackHeadersPanel : public juce::Component,
     void paintDropTargetGroupHighlight(juce::Graphics& g);
 
     // Automation lane header painting
+    juce::Rectangle<int> getAutomationLaneHeaderBounds(int trackIndex, int y, int height) const;
     void paintAutomationLaneHeaders(juce::Graphics& g, int trackIndex);
 
     // Automation lane header button management

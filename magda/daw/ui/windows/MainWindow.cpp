@@ -23,6 +23,7 @@
 #include "../dialogs/TrackManagerDialog.hpp"
 #include "../dialogs/settings/SettingsWindow.hpp"
 #include "../layout/LayoutConfig.hpp"
+#include "../layout/WorkspaceDockLayout.hpp"
 #include "../panels/BottomPanel.hpp"
 #include "../panels/CapturePanel.hpp"
 #include "../panels/FooterBar.hpp"
@@ -234,6 +235,7 @@ MainWindow::MainWindow(AudioEngine* audioEngine)
     // correctly. The menu-bar clipping may still surface under Wayland/XWayland.
     setUsingNativeTitleBar(true);
     setResizable(true, true);
+    setResizeLimits(640, 420, 32768, 32768);
 
     juce::Logger::writeToLog("[MainWindow] Creating MainComponent...");
     mainComponent = new MainComponent(externalAudioEngine_);
@@ -598,8 +600,10 @@ void MainWindow::updateWindowTitle() {
     setName(title);
 }
 
-void MainWindow::projectOpened(const ProjectInfo&) {
+void MainWindow::projectOpened(const ProjectInfo& info) {
     updateWindowTitle();
+    if (mainComponent && mainComponent->mainView)
+        mainComponent->mainView->restoreVerticalView(info.verticalZoom, info.scrollY);
     const auto generation = ++projectOpenGeneration_;
     if (!ProjectManager::getInstance().interactiveRecoveryAllowedForCurrentOpen())
         return;
@@ -742,6 +746,7 @@ MainWindow::MainComponent::MainComponent(AudioEngine* externalEngine) {
         rightPanelWidth = juce::jmax(layout.minPanelWidth, config.getRightPanelWidth());
     if (config.getBottomPanelHeight() > 0)
         bottomPanelHeight = juce::jmax(layout.minBottomPanelHeight, config.getBottomPanelHeight());
+    bottomPanelHeightPinned_ = bottomPanelHeight > layout.defaultBottomPanelHeight;
 
     // Create panels
     juce::Logger::writeToLog("[MainComponent] Creating TransportPanel...");
@@ -755,6 +760,10 @@ MainWindow::MainComponent::MainComponent(AudioEngine* externalEngine) {
         leftPanelCollapsed = collapsed;
         resized();
     };
+    leftPanel->onCompactExpandRequested = [this] {
+        preferLeftDock_ = true;
+        resized();
+    };
     addAndMakeVisible(*leftPanel);
 
     juce::Logger::writeToLog("[MainComponent] Creating RightPanel...");
@@ -762,6 +771,10 @@ MainWindow::MainComponent::MainComponent(AudioEngine* externalEngine) {
     rightPanel->setAudioEngine(externalEngine);
     rightPanel->onCollapseChanged = [this](bool collapsed) {
         rightPanelCollapsed = collapsed;
+        resized();
+    };
+    rightPanel->onCompactExpandRequested = [this] {
+        preferLeftDock_ = false;
         resized();
     };
     addAndMakeVisible(*rightPanel);
@@ -780,6 +793,7 @@ MainWindow::MainComponent::MainComponent(AudioEngine* externalEngine) {
             resized();
     };
     bottomPanel->onHeaderDoubleClick = [this]() {
+        bottomPanelHeightPinned_ = true;
         auto& layout = LayoutConfig::getInstance();
         // Ask the active content for its preferred height. Falls back to
         // the layout default if the content returns 0 (no preference).
@@ -811,6 +825,7 @@ MainWindow::MainComponent::MainComponent(AudioEngine* externalEngine) {
     // or internal)
     juce::Logger::writeToLog("[MainComponent] Creating MainView...");
     mainView = std::make_unique<MainView>(externalEngine);
+    mainView->onHeaderWidthChanged = [this] { resized(); };
     addAndMakeVisible(*mainView);
     juce::Logger::writeToLog("[MainComponent] MainView created");
 
@@ -1031,38 +1046,33 @@ MainWindow::MainComponent::MainComponent(AudioEngine* externalEngine) {
             daw::ui::Toast::showGlobal(err, 5000);
     };
 
-    mainView->onBounceToNewTrackRequested = [this, getBounceRange](ClipId clipId) {
+    mainView->onBounceToNewTrackRequested = [this](ClipId clipId) {
         auto* engine = getAudioEngine();
         if (!engine) {
             DBG("BounceToNewTrack: no audio engine available");
             return;
         }
 
-        // Runs one bounce and returns its error message (empty on success).
-        // executeCommand retains the command, so the raw pointer stays valid.
-        const auto bounceRange = getBounceRange();
-        auto runBounce = [bounceRange](ClipId cid, AudioEngine* eng) -> juce::String {
-            auto cmd = std::make_unique<BounceToNewTrackCommand>(cid, eng, bounceRange);
-            auto* cmdPtr = cmd.get();
-            UndoManager::getInstance().executeCommand(std::move(cmd));
-            return cmdPtr->getErrorMessage();
-        };
-
-        auto selectedClips = SelectionManager::getInstance().getSelectedClips();
-        juce::String error;
-        if (selectedClips.size() > 1) {
-            // Multi-clip bounce: one new track per selected clip, single undo step.
-            UndoManager::getInstance().beginCompoundOperation("Bounce Clips To New Tracks");
-            for (auto cid : selectedClips) {
-                auto e = runBounce(cid, engine);
-                if (error.isEmpty())
-                    error = e;  // surface the first failure
-            }
-            UndoManager::getInstance().endCompoundOperation();
-        } else {
-            error = runBounce(clipId, engine);
+        // Only a time selection is passed: without one, each source track's
+        // bounce spans that track's own selected clips.
+        BounceRange timeSelection;
+        if (mainView) {
+            const auto& selection = mainView->getTimelineController().getState().selection;
+            if (selection.isVisuallyActive() && !selection.automationOnly)
+                timeSelection = {selection.startBeats, selection.endBeats};
         }
-        if (error.isNotEmpty())
+
+        const auto& selected = SelectionManager::getInstance().getSelectedClips();
+        std::vector<ClipId> clipIds(selected.begin(), selected.end());
+        if (std::ranges::find(clipIds, clipId) == clipIds.end())
+            clipIds = {clipId};
+
+        // executeCommand retains the command, so the raw pointer stays valid.
+        auto cmd = std::make_unique<BounceToNewTrackCommand>(std::move(clipIds), engine,
+                                                             timeSelection);
+        auto* cmdPtr = cmd.get();
+        UndoManager::getInstance().executeCommand(std::move(cmd));
+        if (auto error = cmdPtr->getErrorMessage(); error.isNotEmpty())
             daw::ui::Toast::showGlobal(error, 5000);
     };
 
@@ -1136,7 +1146,8 @@ void MainWindow::MainComponent::setupResizeHandles() {
                 leftPanel->setCollapsed(false);
             }
             int maxWidth = static_cast<int>(getWidth() * layout.maxLeftPanelRatio);
-            leftPanelWidth = juce::jlimit(layout.minPanelWidth, maxWidth, newWidth);
+            leftPanelWidth = juce::jlimit(
+                layout.minPanelWidth, juce::jmax(layout.minPanelWidth, maxWidth), newWidth);
         }
         resized();
     };
@@ -1155,7 +1166,8 @@ void MainWindow::MainComponent::setupResizeHandles() {
                 rightPanel->setCollapsed(false);
             }
             int maxWidth = static_cast<int>(getWidth() * layout.maxRightPanelRatio);
-            rightPanelWidth = juce::jlimit(layout.minPanelWidth, maxWidth, newWidth);
+            rightPanelWidth = juce::jlimit(
+                layout.minPanelWidth, juce::jmax(layout.minPanelWidth, maxWidth), newWidth);
         }
         resized();
     };
@@ -1173,6 +1185,7 @@ void MainWindow::MainComponent::setupResizeHandles() {
             setBottomPanelCollapsed(true);
         } else {
             setBottomPanelCollapsed(false);
+            bottomPanelHeightPinned_ = true;
             int maxHeight = static_cast<int>(getHeight() * layout.maxBottomPanelRatio);
             const int minHeight = minimumBottomPanelHeight();
             bottomPanelHeight =
@@ -1209,6 +1222,7 @@ void MainWindow::MainComponent::setupAudioEngineCallbacks(AudioEngine* engine) {
     // Inject the position-aware tempo facade (engine -> UI). All beats<->seconds
     // conversions go through this, backed by the engine's tempo sequence.
     mainView->getTimelineController().setTempoMap(engine->tempoMap());
+    transportPanel->setTempoMap(engine->tempoMap());
 
     // Create position timer for playhead updates (AudioEngine -> UI)
     // Timer runs continuously and detects play/stop state changes
@@ -1279,7 +1293,7 @@ void MainWindow::MainComponent::setupAudioEngineCallbacks(AudioEngine* engine) {
             auto& timeline = mainView->getTimelineController();
             timeline.dispatch(SetEditPositionBeatsEvent{beats});
             if (engine->isPlaying())
-                engine->locate(timeline.getState().beatsToSeconds(beats));
+                engine->locate(timeline.getState().playhead.editPosition);
         });
         live->setTransportRecordDispatcher([this, engine](bool recording) {
             if (recording != engine->isRecording())
@@ -1434,9 +1448,7 @@ void MainWindow::MainComponent::setupAudioEngineCallbacks(AudioEngine* engine) {
         mainView->getTimelineController().dispatch(GoToNextMarkerEvent{});
     };
     transportPanel->onPlayheadEdit = [this](double beats) {
-        double bpm = mainView->getTimelineController().getState().tempo.bpm;
-        double seconds = (beats * 60.0) / bpm;
-        mainView->getTimelineController().dispatch(SetEditPositionEvent{seconds});
+        mainView->getTimelineController().dispatch(SetEditPositionBeatsEvent{beats});
     };
     transportPanel->onLoopRegionEdit = [this](double startSec, double endSec) {
         mainView->getTimelineController().dispatch(SetLoopRegionEvent{startSec, endSec});
@@ -1632,31 +1644,8 @@ void MainWindow::MainComponent::paint(juce::Graphics& g) {
 }
 
 void MainWindow::MainComponent::resized() {
-    auto& layout = LayoutConfig::getInstance();
-
-    // Re-clamp panel sizes to current window dimensions
-    const int maxLeftWidth = static_cast<int>(getWidth() * layout.maxLeftPanelRatio);
-    const int maxRightWidth = static_cast<int>(getWidth() * layout.maxRightPanelRatio);
-    // Fullscreen mode lets the bottom panel exceed the normal 60% cap.
-    // The final clamp lives in layoutBottomPanel(), which also reserves the
-    // resize-handle row.
-    const int maxBottomHeight = editorFullscreen_
-                                    ? getHeight()
-                                    : static_cast<int>(getHeight() * layout.maxBottomPanelRatio);
-
-    // Enforce both minimum and maximum so non-collapsed panels stay within valid range
-    const int minLeftWidth = leftPanelCollapsed ? 0 : layout.minPanelWidth;
-    const int minRightWidth = rightPanelCollapsed ? 0 : layout.minPanelWidth;
-    // The active content's minimum is measured once laid out, so the first pass may undershoot.
-    const int minBottomHeight = bottomPanelCollapsed ? 0 : minimumBottomPanelHeight();
-
-    leftPanelWidth =
-        juce::jlimit(minLeftWidth, std::max(minLeftWidth, maxLeftWidth), leftPanelWidth);
-    rightPanelWidth =
-        juce::jlimit(minRightWidth, std::max(minRightWidth, maxRightWidth), rightPanelWidth);
-    bottomPanelHeight = juce::jlimit(minBottomHeight, std::max(minBottomHeight, maxBottomHeight),
-                                     bottomPanelHeight);
-
+    // Measure again if laying out the active editor changes its minimum.
+    const int initialBottomMinimum = minimumBottomPanelHeight();
     auto bounds = getLocalBounds();
 
     // Loading overlay covers entire component
@@ -1678,8 +1667,8 @@ void MainWindow::MainComponent::resized() {
     layoutSidePanels(bounds);
     layoutContentArea(bounds);
 
-    if (!relayingOut_ && !bottomPanelCollapsed && bottomPanelHeight < minimumBottomPanelHeight() &&
-        bottomPanelHeight < maxBottomHeight) {
+    if (!relayingOut_ && bottomPanelVisible && !bottomPanelCollapsed && !editorFullscreen_ &&
+        initialBottomMinimum != minimumBottomPanelHeight()) {
         const juce::ScopedValueSetter<bool> once(relayingOut_, true);
         resized();
     }
@@ -1725,14 +1714,21 @@ void MainWindow::MainComponent::layoutBottomPanel(juce::Rectangle<int>& bounds) 
         return;
     }
 
-    // Always reserve a row for the resize handle above the panel.
-    // Without this, dragging (or fullscreen) up to the very top makes the
-    // handle 0px tall and unreachable, leaving the panel stuck (issue #1282).
     const int reserved = layout.resizeHandleSize;
-    const int maxAllowed = std::max(layout.minBottomPanelHeight, bounds.getHeight() - reserved);
-    bottomPanelHeight = std::min(bottomPanelHeight, maxAllowed);
-
-    bottomPanel->setBounds(bounds.removeFromBottom(bottomPanelHeight));
+    const int available = juce::jmax(0, bounds.getHeight() - reserved);
+    const int centerHeight = juce::jmin(220, available / 2);
+    emptyDevicesCompact_ = shouldCompactEmptyDevices();
+    const int minHeight = emptyDevicesCompact_ ? bottomPanel->getCompactDeviceDockHeight()
+                                                : minimumBottomPanelHeight();
+    const int preferredHeight = emptyDevicesCompact_ ? minHeight : bottomPanelHeight;
+    const int ratioLimit = static_cast<int>(getHeight() * layout.maxBottomPanelRatio);
+    const int normalLimit =
+        juce::jmin(available - centerHeight, juce::jmax(minHeight, ratioLimit));
+    const int effectiveHeight = editorFullscreen_
+                                    ? available
+                                    : juce::jmin(juce::jmax(minHeight, preferredHeight),
+                                                 normalLimit);
+    bottomPanel->setBounds(bounds.removeFromBottom(effectiveHeight));
     bottomResizer->setBounds(bounds.removeFromBottom(layout.resizeHandleSize));
     bottomPanel->setCollapsed(false);
     bottomPanel->setVisible(true);
@@ -1743,6 +1739,19 @@ int MainWindow::MainComponent::minimumBottomPanelHeight() const {
     const int layoutMinimum = LayoutConfig::getInstance().minBottomPanelHeight;
     return bottomPanel ? juce::jmax(layoutMinimum, bottomPanel->getPanelHeightRange().minimum)
                        : layoutMinimum;
+}
+
+bool MainWindow::MainComponent::shouldCompactEmptyDevices() const {
+    if (bottomPanelHeightPinned_ || editorFullscreen_ || !bottomPanel ||
+        !bottomPanel->getActiveContent() ||
+        bottomPanel->getActiveContent()->getContentType() != daw::ui::PanelContentType::TrackChain)
+        return false;
+    const auto& tracks = TrackManager::getInstance();
+    const auto selected = tracks.getSelectedTrack();
+    const auto* track = tracks.getTrack(selected);
+    return track && !track->globalModsPanelOpen && !track->globalMacrosPanelOpen &&
+           !tracks.getPadChannelChainPath(selected).isValid() &&
+           tracks.getChainElements(selected).empty() && tracks.getPostFxChainElements(selected).empty();
 }
 
 void MainWindow::MainComponent::setBottomPanelCollapsed(bool collapsed) {
@@ -1782,41 +1791,42 @@ void MainWindow::MainComponent::toggleEditorFullscreen() {
 void MainWindow::MainComponent::layoutSidePanels(juce::Rectangle<int>& bounds) {
     auto& layout = LayoutConfig::getInstance();
 
-    // Left panel
-    if (leftPanelVisible) {
-        int effectiveWidth = leftPanelCollapsed ? layout.collapsedPanelSize : leftPanelWidth;
-        leftPanel->setBounds(bounds.removeFromLeft(effectiveWidth));
-        leftPanel->setCollapsed(leftPanelCollapsed);
-        leftPanel->setVisible(true);
+    const auto request = [&](bool visible, bool collapsed, int preferred, float maxRatio) {
+        if (!visible)
+            return 0;
+        if (collapsed)
+            return layout.collapsedPanelSize;
+        const int maxWidth = static_cast<int>(bounds.getWidth() * maxRatio);
+        return juce::jlimit(layout.minPanelWidth, juce::jmax(layout.minPanelWidth, maxWidth),
+                            preferred);
+    };
+    const int centerTarget = mainView->isVisible()
+                                 ? juce::jmax(600, mainView->getPreferredWorkspaceWidth())
+                                 : 600;
+    const auto docks = workspace_layout::fitSideDocks(
+        bounds.getWidth(),
+        request(leftPanelVisible, leftPanelCollapsed, leftPanelWidth, layout.maxLeftPanelRatio),
+        request(rightPanelVisible, rightPanelCollapsed, rightPanelWidth, layout.maxRightPanelRatio),
+        layout.minPanelWidth, layout.collapsedPanelSize, layout.resizeHandleSize, centerTarget,
+        preferLeftDock_);
 
-        if (!leftPanelCollapsed) {
-            leftResizer->setBounds(bounds.removeFromLeft(layout.resizeHandleSize));
-            leftResizer->setVisible(true);
-        } else {
-            leftResizer->setVisible(false);
-        }
-    } else {
-        leftPanel->setVisible(false);
-        leftResizer->setVisible(false);
-    }
-
-    // Right panel
-    if (rightPanelVisible) {
-        int effectiveWidth = rightPanelCollapsed ? layout.collapsedPanelSize : rightPanelWidth;
-        rightPanel->setBounds(bounds.removeFromRight(effectiveWidth));
-        rightPanel->setCollapsed(rightPanelCollapsed);
-        rightPanel->setVisible(true);
-
-        if (!rightPanelCollapsed) {
-            rightResizer->setBounds(bounds.removeFromRight(layout.resizeHandleSize));
-            rightResizer->setVisible(true);
-        } else {
-            rightResizer->setVisible(false);
-        }
-    } else {
-        rightPanel->setVisible(false);
-        rightResizer->setVisible(false);
-    }
+    const auto place = [&](auto& panel, auto& resizer, workspace_layout::DockWidth dock,
+                           bool collapsed, bool left) {
+        panel.setVisible(dock.width > 0);
+        const bool showResize = dock.width > 0 && !dock.compact;
+        resizer.setVisible(showResize);
+        if (dock.width == 0)
+            return;
+        panel.setCollapsed(collapsed);
+        panel.setCompactForWidth(dock.compact && !collapsed);
+        panel.setBounds(left ? bounds.removeFromLeft(dock.width)
+                             : bounds.removeFromRight(dock.width));
+        if (showResize)
+            resizer.setBounds(left ? bounds.removeFromLeft(layout.resizeHandleSize)
+                                   : bounds.removeFromRight(layout.resizeHandleSize));
+    };
+    place(*leftPanel, *leftResizer, docks.left, leftPanelCollapsed, true);
+    place(*rightPanel, *rightResizer, docks.right, rightPanelCollapsed, false);
 }
 
 void MainWindow::MainComponent::layoutContentArea(juce::Rectangle<int>& bounds) {
@@ -1878,6 +1888,17 @@ void MainWindow::MainComponent::trackPropertyChanged(int /*trackId*/) {
     if (transportPanel)
         transportPanel->setAnyTrackInSessionMode(
             TrackManager::getInstance().isAnyTrackInSessionMode());
+    if (bottomPanelVisible && !bottomPanelCollapsed &&
+        emptyDevicesCompact_ != shouldCompactEmptyDevices())
+        resized();
+}
+
+void MainWindow::MainComponent::trackSelectionChanged(TrackId trackId) {
+    trackPropertyChanged(trackId);
+}
+
+void MainWindow::MainComponent::trackDevicesChanged(TrackId trackId) {
+    trackPropertyChanged(trackId);
 }
 
 void MainWindow::MainComponent::switchToView(ViewMode mode) {
@@ -1902,6 +1923,7 @@ void MainWindow::MainComponent::switchToView(ViewMode mode) {
     }
 
     DBG("Switched to view mode: " << getViewModeName(mode));
+    resized();
 }
 
 void MainWindow::MainComponent::showLoadingMessage(const juce::String& message) {

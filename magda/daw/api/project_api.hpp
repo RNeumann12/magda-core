@@ -13,6 +13,7 @@
 namespace magda {
 
 class TempoMap;
+struct WaveformImportOptions;
 
 enum class ProjectOpenAutosavePolicy { Fail, Recover, Ignore };
 enum class ProjectFileOperationStatus {
@@ -31,12 +32,14 @@ struct ProjectOpenOptions {
     bool allowUnavailableDevices = false;
     std::vector<juce::String> availableDeviceCatalogIds;
     std::shared_ptr<std::atomic_bool> cancelled;
+    std::shared_ptr<const WaveformImportOptions> waveform;
 };
 
 struct ProjectSaveAsOptions {
     bool overwrite = false;
     bool copyMedia = true;
     std::shared_ptr<std::atomic_bool> cancelled;
+    std::function<bool()> mayCommit;
 };
 
 struct ProjectFileOperationResult {

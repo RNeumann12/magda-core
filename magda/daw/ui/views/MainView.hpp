@@ -51,10 +51,12 @@ class MainView : public juce::Component,
     void paint(juce::Graphics& g) override;
     void resized() override;
     void visibilityChanged() override;
+    int getPreferredWorkspaceWidth() const;
+    std::function<void()> onHeaderWidthChanged;
 
     // Zoom and scroll controls
     void setHorizontalZoom(double zoomFactor);
-    void setVerticalZoom(double zoomFactor);
+    void restoreVerticalView(double zoomFactor, int scrollY);
     void applyInitialZoomForProject(const ProjectInfo& info);
     void scrollToPosition(double timePosition);
     void scrollToTrack(int trackIndex);
@@ -219,8 +221,10 @@ class MainView : public juce::Component,
     // Fixed aux track section above master (one row per aux track)
     class AuxHeadersPanel;
     class AuxContentPanel;
+    juce::Component auxBandContent;
     std::unique_ptr<AuxHeadersPanel> auxHeadersPanel;
     std::unique_ptr<AuxContentPanel> auxContentPanel;
+    std::unique_ptr<juce::Viewport> auxBandViewport;
     int auxSectionHeight = 0;
     bool auxVisible_ = false;
     static constexpr int AUX_ROW_HEIGHT = 30;
@@ -306,6 +310,8 @@ class MainView : public juce::Component,
         juce::Rectangle<int> masterAutomationContentArea;
         juce::Rectangle<int> auxHeadersArea;
         juce::Rectangle<int> auxContentArea;
+        juce::Rectangle<int> auxViewportArea;
+        juce::Rectangle<int> masterResizeHandleArea;
     };
     ArrangementLayout computeArrangementLayout() const;
     juce::Rectangle<int> trackAreaBounds(const ArrangementLayout& layout) const;
@@ -374,9 +380,8 @@ class MainView : public juce::Component,
 
     // Corner buttons, above the track headers
     std::unique_ptr<CurrentEditToolButton> editToolButton;
-    std::unique_ptr<SvgButton> zoomFitButton;
-    std::unique_ptr<SvgButton> zoomSelButton;
-    std::unique_ptr<SvgButton> markerLaneToggleButton;
+    std::unique_ptr<SvgButton> zoomMenuButton;
+    std::unique_ptr<SvgButton> rulerMenuButton;
     // Atop the vertical scrollbar; a right-click edits their heights. The click that follows a
     // right-click must not apply one.
     std::unique_ptr<SvgButton> trackSmallButton;
@@ -384,8 +389,6 @@ class MainView : public juce::Component,
     std::unique_ptr<SvgButton> trackLargeButton;
     bool trackHeightRightClicked_ = false;
     std::unique_ptr<juce::MouseListener> trackHeightRightClick_;
-    std::unique_ptr<SvgButton> zoomLoopButton;
-    std::unique_ptr<SvgButton> secondsRulerToggleButton;
     std::unique_ptr<SvgButton> ioToggleButton;
     std::unique_ptr<SvgButton> addTrackButton;
     std::unique_ptr<SvgButton> showMasterButton;
@@ -395,7 +398,8 @@ class MainView : public juce::Component,
     // The corner's lower row over the I/O column (empty when off), and its buttons, which the
     // labels give way to.
     juce::Rectangle<int> ioLabelsStrip;
-    juce::Rectangle<int> cornerButtonsRow;
+    juce::Rectangle<int> ioToggleBounds;
+    juce::Rectangle<int> cornerGroupDivider;
     juce::Rectangle<int> cornerBottomBorderLine;
     // Vertical border on the marker-lane row, separating the corner gutter
     // from the marker-lane content to its side.

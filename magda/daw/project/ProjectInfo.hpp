@@ -8,8 +8,10 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <vector>
 
+#include "../core/ClipTypes.hpp"
 #include "../core/DefaultColourPalette.hpp"
 #include "../core/TempoUtils.hpp"
 #include "../core/TypeIds.hpp"
@@ -22,6 +24,14 @@ struct ProjectTimelineMarker {
     double positionBeats = 0.0;
     juce::String name;
     std::uint32_t colourArgb = 0xFFFFC857;
+};
+
+struct ProjectWorkspaceSelection {
+    std::vector<TrackId> tracks;
+    std::vector<ClipId> clips;
+    TrackId primaryTrack = INVALID_TRACK_ID;
+    AutomationLaneId automationLane = INVALID_AUTOMATION_LANE_ID;
+    AutomationClipId automationClip = INVALID_AUTOMATION_CLIP_ID;
 };
 
 inline constexpr int kDefaultSessionSceneCount = 8;
@@ -169,6 +179,13 @@ struct ProjectCreationSettings {
     ProjectDefaults defaults;
 };
 
+struct ProjectMeterChange {
+    double startBeat = 0.0;
+    int numerator = 4;
+    int denominator = 4;
+    bool operator==(const ProjectMeterChange&) const = default;
+};
+
 /**
  * @brief Project-level settings and state
  *
@@ -185,6 +202,7 @@ struct ProjectInfo {
     double tempo = DEFAULT_BPM;
     int timeSignatureNumerator = DEFAULT_TIME_SIGNATURE_NUMERATOR;
     int timeSignatureDenominator = DEFAULT_TIME_SIGNATURE_DENOMINATOR;
+    std::vector<ProjectMeterChange> meterChanges;  ///< changes after beat zero
     /// Quarter-note beats in a bar of the project's time signature.
     double beatsPerBar() const {
         return magda::beatsPerBar(timeSignatureNumerator, timeSignatureDenominator);
@@ -206,6 +224,10 @@ struct ProjectInfo {
 
     int renderBitDepth = 24;  // 16, 24, 32
     int bounceBitDepth = 32;  // 16, 24, 32 (default 32-bit float for internal bounces)
+
+    /// The width of bounce and render files: "auto" (mono for mono sources unless the
+    /// chain made them wide), "mono" or "stereo".
+    juce::String bounceChannels = "auto";
 
     // Key signature
     int keyRoot = -1;    // 0=C, 1=C#, ..., 11=B; -1=none
@@ -235,6 +257,7 @@ struct ProjectInfo {
     double verticalZoom = 1.0;     // Track height multiplier
     int scrollX = 0;               // Horizontal scroll position
     int scrollY = 0;               // Vertical scroll position
+    std::optional<ProjectWorkspaceSelection> workspaceSelection;
 
     // Active view (0=Live/Session, 1=Arrange, 2=Mix, 3=Master)
     int activeView = 1;  // Default to Arrange

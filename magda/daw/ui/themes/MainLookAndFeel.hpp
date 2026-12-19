@@ -89,19 +89,21 @@ class MainLookAndFeel : public juce::LookAndFeel_V4 {
             return new GlyphButton("minimise", glyph, shape, shape);
         }
         if (buttonType == juce::DocumentWindow::maximiseButton) {
-            shape.addLineSegment({0.5f, 0.0f, 0.5f, 1.0f}, crossThickness);
-            shape.addLineSegment({0.0f, 0.5f, 1.0f, 0.5f}, crossThickness);
+            const juce::PathStrokeType outline(1.5f);
+            shape.addRectangle(0.0f, 0.0f, 12.0f, 12.0f);
+            outline.createStrokedPath(shape, shape);
 
-            juce::Path fullscreenShape;
-            fullscreenShape.startNewSubPath(45.0f, 100.0f);
-            fullscreenShape.lineTo(0.0f, 100.0f);
-            fullscreenShape.lineTo(0.0f, 0.0f);
-            fullscreenShape.lineTo(100.0f, 0.0f);
-            fullscreenShape.lineTo(100.0f, 45.0f);
-            fullscreenShape.addRectangle(45.0f, 45.0f, 100.0f, 100.0f);
-            juce::PathStrokeType(30.0f).createStrokedPath(fullscreenShape, fullscreenShape);
+            juce::Path restore;
+            restore.addRectangle(0.0f, 3.0f, 9.0f, 9.0f);
+            // Draw only the visible edges of the rear window.
+            restore.startNewSubPath(3.0f, 3.0f);
+            restore.lineTo(3.0f, 0.0f);
+            restore.lineTo(12.0f, 0.0f);
+            restore.lineTo(12.0f, 9.0f);
+            restore.lineTo(9.0f, 9.0f);
+            outline.createStrokedPath(restore, restore);
 
-            return new GlyphButton("maximise", glyph, shape, fullscreenShape);
+            return new GlyphButton("maximise", glyph, shape, restore);
         }
         jassertfalse;
         return nullptr;

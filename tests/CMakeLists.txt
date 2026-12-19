@@ -399,6 +399,8 @@ set(TEST_SOURCES
     remote/test_remote_subscriptions.cpp
     remote/test_remote_model_bridge.cpp
     remote/test_remote_mcp.cpp
+    remote/test_ai_audio_analysis.cpp
+    remote/test_ai_listening.cpp
     remote/test_remote_mcp_server.cpp
     remote/test_remote_mcp_bridge.cpp
     remote/test_mcp_sse_parser.cpp
@@ -884,7 +886,8 @@ endif()
 # For Catch2 test discovery (optional - automatically discovers individual test cases)
 if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.10")
     include(Catch)
-    catch_discover_tests(magda_tests)
+    # Catch2 3.4 exits with 4 when every selected case reports SKIP.
+    catch_discover_tests(magda_tests DISCOVERY_MODE PRE_TEST PROPERTIES SKIP_RETURN_CODE 4)
 endif()
 
 # A real ARA plugin for the host-side ARA tests (#1579): plays its regions' source back

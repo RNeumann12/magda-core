@@ -50,6 +50,7 @@ struct MasterCaptureResult;
 struct RecentCaptureResult;
 struct RecentCaptureMeter;
 struct MasterCaptureState;
+struct ProjectMeterChange;
 enum class MasterCaptureStartStatus;
 }  // namespace magda
 
@@ -278,6 +279,8 @@ class EngineHost {
      */
     juce::String formatDeviceParameter(const ChainNodePath& devicePath, int paramIndex,
                                        float normalised) const;
+    std::optional<float> parseDeviceParameter(const ChainNodePath& devicePath, int paramIndex,
+                                              const juce::String& text) const;
 
     /** @brief The latency the device at @p devicePath declares, in seconds. Message thread. */
     double deviceLatencySeconds(const ChainNodePath& devicePath) const;
@@ -389,6 +392,8 @@ class EngineHost {
     /// from.
     double positionBeats() const;
     double positionSeconds() const;
+    /// The requested cursor until the audio callback applies a locate. Message thread only.
+    double requestedPositionBeats() const;
 
     // ===== What the transport is published with =====
 
@@ -407,6 +412,7 @@ class EngineHost {
     /** @brief Whether a start is held for the phase source's downbeat. */
     bool isWaitingForPhase() const;
     void setTimeSignature(int numerator, int denominator);
+    void setMeterChanges(const std::vector<ProjectMeterChange>& changes);
     void getTimeSignature(int& numerator, int& denominator) const;
     void setLoop(bool enabled, double startBeat, double endBeat);
     /** @brief True once an audio thread here was left time-shared (#3380). */

@@ -86,16 +86,37 @@ void PanelTabBar::resized() {
     if (currentTabs_.empty())
         return;
 
-    auto numTabs = juce::jmin(static_cast<int>(currentTabs_.size()), MAX_TABS);
-    int totalWidth = numTabs * BUTTON_SIZE + (numTabs - 1) * BUTTON_SPACING;
-    int startX = availableBounds.getX() + (availableBounds.getWidth() - totalWidth) / 2;
-    int buttonY = (getHeight() - BUTTON_SIZE) / 2;
+    constexpr int gap = 4;
+    const int numTabs = juce::jmin(static_cast<int>(currentTabs_.size()), MAX_TABS);
+    const int gapWidth = (numTabs - 1) * gap;
+    int labelledWidth = gapWidth;
+    for (const auto& button : tabButtons_) {
+        if (button)
+            labelledWidth += button->getLabelledWidth();
+    }
 
-    for (size_t i = 0; i < currentTabs_.size() && i < MAX_TABS; ++i) {
-        if (tabButtons_[i]) {
-            int buttonX = startX + static_cast<int>(i) * (BUTTON_SIZE + BUTTON_SPACING);
-            tabButtons_[i]->setBounds(buttonX, buttonY, BUTTON_SIZE, BUTTON_SIZE);
+    availableBounds = availableBounds.reduced(4, 0);
+    const bool showAllLabels = labelledWidth <= availableBounds.getWidth();
+    const int compactWidth = juce::jlimit(
+        0, BUTTON_SIZE, (availableBounds.getWidth() - gapWidth) / numTabs);
+    std::array<int, MAX_TABS> widths{};
+    int totalWidth = gapWidth;
+    for (int i = 0; i < numTabs; ++i) {
+        if (const auto& button = tabButtons_[static_cast<size_t>(i)]) {
+            const int width = button->getLabelledWidth();
+            const bool showLabel = showAllLabels || (i == activeTabIndex_ &&
+                width + (numTabs - 1) * compactWidth + gapWidth <= availableBounds.getWidth());
+            button->setLabelVisible(showLabel);
+            widths[static_cast<size_t>(i)] = showLabel ? width : compactWidth;
+            totalWidth += widths[static_cast<size_t>(i)];
         }
+    }
+    auto row = availableBounds.withSizeKeepingCentre(totalWidth, BUTTON_SIZE);
+    for (int i = 0; i < numTabs; ++i) {
+        const auto index = static_cast<size_t>(i);
+        if (const auto& button = tabButtons_[index])
+            button->setBounds(row.removeFromLeft(widths[index]));
+        row.removeFromLeft(gap);
     }
 }
 
@@ -113,6 +134,9 @@ void PanelTabBar::setupCollapseButton() {
                          : BinaryData::iconpanelrightcloseboldm_svgSize;
 
     collapseButton_ = std::make_unique<magda::SvgButton>("Collapse", svgData, svgSize);
+    collapseButton_->setWantsKeyboardFocus(true);
+    collapseButton_->setTitle("Collapse panel");
+    collapseButton_->setTooltip("Collapse panel");
     collapseButton_->setNormalColor(ActiveTheme::DEVICE_ICON);
     collapseButton_->setHoverColor(ActiveTheme::DEVICE_ICON_HOVER);
     collapseButton_->onClick = [this]() {
@@ -176,6 +200,7 @@ void PanelTabBar::setActiveTab(int index) {
     if (index != activeTabIndex_ && index >= 0 && index < static_cast<int>(currentTabs_.size())) {
         activeTabIndex_ = index;
         updateButtonStates();
+        resized();
     }
 }
 
@@ -190,7 +215,10 @@ void PanelTabBar::setupButton(size_t index, PanelContentType type) {
         std::make_unique<SvgButton>(name, svgData.data, static_cast<size_t>(svgData.size));
 
     auto* btn = tabButtons_[index].get();
+    btn->setTooltip(name);
+    btn->setWantsKeyboardFocus(true);
     btn->setClickingTogglesState(false);
+    btn->setToggleable(true);
 
     // Set colors
     btn->setNormalColor(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
@@ -212,7 +240,8 @@ void PanelTabBar::setupButton(size_t index, PanelContentType type) {
 void PanelTabBar::updateButtonStates() {
     for (size_t i = 0; i < currentTabs_.size() && i < MAX_TABS; ++i) {
         if (tabButtons_[i]) {
-            tabButtons_[i]->setActive(static_cast<int>(i) == activeTabIndex_);
+            tabButtons_[i]->setToggleState(static_cast<int>(i) == activeTabIndex_,
+                                           juce::dontSendNotification);
         }
     }
     repaint();

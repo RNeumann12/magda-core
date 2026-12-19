@@ -3,6 +3,7 @@
 
 #include "core/ClipCommands.hpp"
 
+#include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include <algorithm>
@@ -19,6 +20,7 @@
 #include "../project/ProjectManager.hpp"
 #include "../ui/state/TimelineController.hpp"
 #include "audio/insert_capture/InsertRenderCapture.hpp"
+#include "audio/io/AudioIOControl.hpp"
 #include "audio/plugins/MagdaSamplerPlugin.hpp"
 #include "core/ChainWalk.hpp"
 #include "core/ClipOcclusion.hpp"
@@ -193,6 +195,38 @@ struct InsertCaptureScope {
 
 /// Rendered past a bounce's range, for reverb and delay tails.
 constexpr double kBounceTailSeconds = 2.0;
+
+/// A bounce renders at the open device's rate: plugins that hold captured audio
+/// (RePitch, Melodyne in transfer mode) count it in device samples and drift at any other.
+double bounceSampleRate(AudioEngine& engine, double projectRate) {
+    if (auto* io = engine.getAudioIO())
+        if (const auto status = io->status(); status.deviceOpen && status.sampleRate > 0.0)
+            return status.sampleRate;
+    return projectRate;
+}
+
+bool playsMonoFile(const ClipInfo& clip) {
+    if (!clip.isAudio())
+        return false;
+
+    juce::AudioFormatManager formats;
+    formats.registerBasicFormats();
+    const std::unique_ptr<juce::AudioFormatReader> reader(
+        formats.createReaderFor(juce::File(magda::audioEventRef(clip).sourceFilePath())));
+    return reader != nullptr && reader->numChannels == 1;
+}
+
+/// The file width the project's bounce-channels setting asks for, for these source clips.
+OfflineRenderChannels renderChannelsFor(const std::vector<ClipInfo>& clips) {
+    const auto& setting = ProjectManager::getInstance().getCurrentProjectInfo().bounceChannels;
+    if (setting == "mono")
+        return OfflineRenderChannels::Mono;
+    if (setting == "stereo" || clips.empty())
+        return OfflineRenderChannels::Stereo;
+
+    return std::ranges::all_of(clips, playsMonoFile) ? OfflineRenderChannels::MonoUnlessWide
+                                                     : OfflineRenderChannels::Stereo;
+}
 
 struct PlaybackResumeScope {
     explicit PlaybackResumeScope(AudioEngine& engine)
@@ -1109,6 +1143,12 @@ bool ReplaceWithRenderedClipCommand::fillRender(OfflineRenderRequest& request,
     request.useTrackEffects = false;
     request.range = {{first->placement.startBeat}, {endBeat}};
     request.trackIds = {first->trackId};
+
+    std::vector<ClipInfo> sources;
+    for (const auto clipId : clipIds)
+        if (const auto* clip = ClipManager::getInstance().getClip(clipId))
+            sources.push_back(*clip);
+    request.channels = renderChannelsFor(sources);
     return true;
 }
 
@@ -1470,6 +1510,7 @@ void RenderClipCommand::execute() {
     request.range = {{clip->placement.startBeat}, {clip->placement.endBeat()}};
     request.trackIds = {clip->trackId};
     request.clipIds = {clipId_};
+    request.channels = renderChannelsFor({*clip});
 
     // Run render on background thread with progress UI
     auto renderSession = engine_->createOfflineRenderSession(engine_->isPlaying());
@@ -1631,6 +1672,7 @@ void RenderTimeSelectionCommand::execute() {
         request.useMasterPlugins = false;
         request.range = selectionBeats;
         request.trackIds = {trackId};
+        request.channels = renderChannelsFor(trackState.originalClips);
 
         // Run render on background thread with progress UI
         int trackTotal = static_cast<int>(trackIds_.size());
@@ -2307,7 +2349,8 @@ void BounceInPlaceCommand::execute() {
     // captured returns during the offline render below.
     InsertCaptureScope captureScope;
     if (trackNeedsInsertCapture(clip->trackId)) {
-        const double renderRate = ProjectManager::getInstance().getCurrentProjectInfo().sampleRate;
+        const double renderRate = bounceSampleRate(
+            *engine_, ProjectManager::getInstance().getCurrentProjectInfo().sampleRate);
         if (!runInsertCapturePass(*engine_, bounceRange.startSeconds,
                                   bounceRange.endSeconds + kBounceTailSeconds, renderRate)) {
             // A user cancel (no recorded error) stays quiet; a real capture
@@ -2336,7 +2379,7 @@ void BounceInPlaceCommand::execute() {
     OfflineRenderRequest request;
     request.destination = renderedFile_;
     request.bitDepth = project.bounceBitDepth;
-    request.sampleRate = project.sampleRate;
+    request.sampleRate = bounceSampleRate(*engine_, project.sampleRate);
     request.usePlugins = true;
     request.useMasterPlugins = false;
 
@@ -2411,102 +2454,123 @@ void BounceInPlaceCommand::undo() {
 // BounceToNewTrackCommand
 // ============================================================================
 
-BounceToNewTrackCommand::BounceToNewTrackCommand(ClipId clipId, AudioEngine* engine,
+BounceToNewTrackCommand::BounceToNewTrackCommand(std::vector<ClipId> clipIds, AudioEngine* engine,
                                                  BounceRange range)
-    : clipId_(clipId), engine_(engine), range_(range) {}
+    : clipIds_(std::move(clipIds)), engine_(engine), range_(range) {}
 
 void BounceToNewTrackCommand::execute() {
     // Reset per-run so a stale failure message can't leak into a later
     // success/cancel (redo re-invokes execute() on the same object).
     errorMessage_.clear();
     success_ = false;
-    newClipId_ = INVALID_CLIP_ID;
-    newTrackId_ = INVALID_TRACK_ID;
-    auto& clipManager = ClipManager::getInstance();
-    auto* clip = clipManager.getClip(clipId_);
-    if (!clip || !engine_) {
-        DBG("BounceToNewTrackCommand: invalid clip or engine");
+    bounces_.clear();
+
+    if (!engine_ || !engine_->hasActiveEdit()) {
+        DBG("BounceToNewTrackCommand: no engine or active edit");
         return;
     }
 
-    if (!engine_->hasActiveEdit()) {
-        DBG("BounceToNewTrackCommand: no active edit");
-        return;
+    // One render per source track, in the order the tracks appear. A plugin that
+    // plays audio it captured itself (RePitch, Melodyne) ignores which clips are
+    // in the render, so a render per clip would print the whole track each time.
+    auto& trackManager = TrackManager::getInstance();
+    std::vector<std::pair<TrackId, std::vector<ClipInfo>>> groups;
+    for (const auto clipId : clipIds_) {
+        const auto* clip = ClipManager::getInstance().getClip(clipId);
+        if (clip == nullptr || clip->view != ClipView::Arrangement)
+            continue;
+
+        auto group = std::ranges::find(groups, clip->trackId,
+                                       &std::pair<TrackId, std::vector<ClipInfo>>::first);
+        if (group == groups.end()) {
+            groups.push_back({clip->trackId, {}});
+            group = std::prev(groups.end());
+        }
+        group->second.push_back(*clip);
     }
+    std::ranges::sort(groups, {}, [&trackManager](const auto& group) {
+        return trackManager.getTrackIndex(group.first);
+    });
+
+    for (const auto& [trackId, clips] : groups) {
+        if (!bounceTrack(trackId, clips))
+            break;
+    }
+
+    success_ = !bounces_.empty();
+}
+
+bool BounceToNewTrackCommand::bounceTrack(TrackId sourceTrackId,
+                                          const std::vector<ClipInfo>& clips) {
+    auto& clipManager = ClipManager::getInstance();
+    auto& trackManager = TrackManager::getInstance();
+
+    BounceRange range = range_;
+    if (!range.isValid())
+        range = resolveBounceSelectionRange({}, false, clips);
 
     const auto* tempoMap =
         TimelineController::getCurrent() ? TimelineController::getCurrent()->tempoMap() : nullptr;
-    const auto bounceRange = resolveBounceRenderRange(*clip, range_, tempoMap, false);
-    const auto sourceClipName = clip->name;
-    const auto sourceClipColour = clip->colour;
-    const auto sourceTrackId = clip->trackId;
+    const auto bounceRange = resolveBounceRenderRange(clips.front(), range, tempoMap, false);
 
-    // Determine output file path — always the project's renders directory.
-    // A bounce file is referenced by a clip inside the project, so it must live
-    // in the project media tree (so save/collect/move keeps it). It must NOT
-    // honour Config::getRenderFolder(): that is the global Export-to-file
-    // folder, and letting it hijack bounce output drops the file outside the
-    // project (e.g. on the Desktop) where the project can't track it.
+    const auto* sourceTrack = trackManager.getTrack(sourceTrackId);
+    const juce::String trackName = sourceTrack ? sourceTrack->name : "Track";
+    const auto& firstClip = clips.front();
+    const juce::String baseName =
+        clips.size() == 1 && firstClip.name.isNotEmpty() ? firstClip.name : trackName;
+
+    // Bounce files are referenced by clips in the project, so they live in the
+    // project media tree, never in the global Export-to-file folder.
     auto rendersDir = ProjectManager::getInstance().getRendersDirectory();
     if (rendersDir == juce::File())
         rendersDir = engine_->getEditFile().getParentDirectory().getChildFile("renders");
-    // Verify the destination is actually writable before handing the renderer a
-    // dead destFile. On a read-only / unavailable project media tree the render
-    // would otherwise fail with only a DBG line and no bounced clip, leaving the
-    // user with nothing and no explanation. Bail with a visible error instead.
-    // Safe to return here: the transport hasn't been touched yet.
     if (rendersDir.createDirectory().failed() || !rendersDir.hasWriteAccess()) {
         errorMessage_ =
             "Bounce failed: can't write to the renders folder:\n" + rendersDir.getFullPathName();
         juce::Logger::writeToLog(errorMessage_);
-        return;
+        return false;
     }
 
-    {
-        auto* trackInfo = TrackManager::getInstance().getTrack(clip->trackId);
-        juce::String trackName = trackInfo ? trackInfo->name : "Track";
-        juce::String clipName = clip->name.isNotEmpty() ? clip->name : "clip";
-        // Renders and bounces share this folder and expand independently
-        // configurable patterns, so the two can name the same file. Claim a
-        // free name: overwriting would leave another clip playing this audio
-        // and let undo delete a file it does not own.
-        renderedFile_ = rendersDir.getNonexistentChildFile(expandBouncePattern(clipName, trackName),
-                                                           ".wav", false);
-    }
+    // Renders and bounces share this folder, so claim a free name: overwriting
+    // would leave another clip playing this audio and let undo delete it.
+    Bounce bounce;
+    bounce.renderedFile = rendersDir.getNonexistentChildFile(
+        expandBouncePattern(baseName.isNotEmpty() ? baseName : "clip", trackName), ".wav", false);
 
     PlaybackResumeScope playbackScope(*engine_);
 
     const auto& project = ProjectManager::getInstance().getCurrentProjectInfo();
+    const double renderRate = bounceSampleRate(*engine_, project.sampleRate);
 
     // External insert returns only exist live — capture them first (#1623).
     InsertCaptureScope captureScope;
     if (trackNeedsInsertCapture(sourceTrackId)) {
         if (!runInsertCapturePass(*engine_, bounceRange.startSeconds,
-                                  bounceRange.endSeconds + kBounceTailSeconds,
-                                  project.sampleRate)) {
+                                  bounceRange.endSeconds + kBounceTailSeconds, renderRate)) {
             auto* service = engine_->getInsertRenderCapture();
             if (service != nullptr &&
                 service->getLastPassError() != InsertRenderCapture::PassError::None) {
                 errorMessage_ = "Bounce failed: couldn't capture the external insert return.";
                 juce::Logger::writeToLog(errorMessage_);
             }
-            return;
+            return false;
         }
         captureScope.service = engine_->getInsertRenderCapture();
     }
 
     OfflineRenderRequest request;
-    request.destination = renderedFile_;
+    request.destination = bounce.renderedFile;
     request.bitDepth = project.bounceBitDepth;
-    request.sampleRate = project.sampleRate;
+    request.sampleRate = renderRate;
     request.usePlugins = true;
     request.useMasterPlugins = false;
     request.range = {{bounceRange.startBeats}, {bounceRange.endBeats}};
     request.tailSeconds = kBounceTailSeconds;
     request.trackIds = {sourceTrackId};
-    request.clipIds = {clipId_};
+    for (const auto& clip : clips)
+        request.clipIds.push_back(clip.id);
+    request.channels = renderChannelsFor(clips);
 
-    // Render
     bool userCancelled = false;
     bool renderSucceeded = false;
     {
@@ -2522,39 +2586,31 @@ void BounceToNewTrackCommand::execute() {
         if (!userCancelled) {
             errorMessage_ = "Bounce failed: couldn't write the audio file "
                             "(the disk may be full or unwritable):\n" +
-                            renderedFile_.getFullPathName();
+                            bounce.renderedFile.getFullPathName();
             juce::Logger::writeToLog(errorMessage_);
         }
-        if (renderedFile_.existsAsFile())
-            renderedFile_.deleteFile();
-        return;
+        if (bounce.renderedFile.existsAsFile())
+            bounce.renderedFile.deleteFile();
+        return false;
     }
 
-    // Create new audio track after the source track
-    auto& trackManager = TrackManager::getInstance();
-    juce::String trackName =
-        sourceClipName.isNotEmpty() ? sourceClipName + " (bounced)" : "Bounced";
-    newTrackId_ = trackManager.createTrack(trackName, TrackType::Media);
+    bounce.trackId = trackManager.createTrack(baseName + " (bounced)", TrackType::Media);
+    if (const auto sourceIndex = trackManager.getTrackIndex(sourceTrackId); sourceIndex >= 0)
+        trackManager.moveTrack(bounce.trackId, sourceIndex + 1);
 
-    // Move new track to position after source track
-    int sourceIndex = trackManager.getTrackIndex(sourceTrackId);
-    if (sourceIndex >= 0) {
-        trackManager.moveTrack(newTrackId_, sourceIndex + 1);
-    }
+    bounce.clipId = clipManager.createAudioClipBeats(
+        bounce.trackId, bounceRange.startBeats, bounceRange.lengthBeats(),
+        bounce.renderedFile.getFullPathName(), ClipView::Arrangement);
 
-    // Create audio clip on new track
-    newClipId_ = clipManager.createAudioClipBeats(
-        newTrackId_, bounceRange.startBeats, bounceRange.lengthBeats(),
-        renderedFile_.getFullPathName(), ClipView::Arrangement);
-
-    if (auto* newClip = clipManager.getClip(newClipId_)) {
-        newClip->colour = sourceClipColour;
-        newClip->name = sourceClipName.isNotEmpty() ? sourceClipName
-                                                    : renderedFile_.getFileNameWithoutExtension();
+    if (auto* newClip = clipManager.getClip(bounce.clipId)) {
+        newClip->colour = firstClip.colour;
+        newClip->name = baseName.isNotEmpty() ? baseName
+                                              : bounce.renderedFile.getFileNameWithoutExtension();
         clipManager.forceNotifyClipsChanged();
     }
 
-    success_ = true;
+    bounces_.push_back(bounce);
+    return true;
 }
 
 void BounceToNewTrackCommand::undo() {
@@ -2562,24 +2618,16 @@ void BounceToNewTrackCommand::undo() {
         return;
 
     auto& clipManager = ClipManager::getInstance();
-
-    // Delete the new audio clip
-    if (newClipId_ != INVALID_CLIP_ID) {
-        clipManager.deleteClip(newClipId_);
-        newClipId_ = INVALID_CLIP_ID;
+    for (const auto& bounce : bounces_) {
+        if (bounce.clipId != INVALID_CLIP_ID)
+            clipManager.deleteClip(bounce.clipId);
+        if (bounce.trackId != INVALID_TRACK_ID)
+            TrackManager::getInstance().deleteTrack(bounce.trackId);
+        if (bounce.renderedFile.existsAsFile())
+            bounce.renderedFile.deleteFile();
     }
 
-    // Delete the new track
-    if (newTrackId_ != INVALID_TRACK_ID) {
-        TrackManager::getInstance().deleteTrack(newTrackId_);
-        newTrackId_ = INVALID_TRACK_ID;
-    }
-
-    // Delete the rendered file
-    if (renderedFile_.existsAsFile()) {
-        renderedFile_.deleteFile();
-    }
-
+    bounces_.clear();
     success_ = false;
 }
 

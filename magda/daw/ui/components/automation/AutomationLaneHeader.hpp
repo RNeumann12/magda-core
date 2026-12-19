@@ -15,8 +15,7 @@
 namespace magda {
 
 /**
- * @brief The per-lane header buttons (snap-edits / snap-value / bypass /
- *        lane mode / delete) shown to the left of an automation lane.
+ * @brief The controls shown alongside an automation lane.
  *
  * The concrete button classes (custom LaneHeaderButton subclasses) live in the
  * .cpp; this struct only holds them as juce::Button base pointers. Owned by
@@ -30,8 +29,24 @@ struct AutoLaneHeaderButtons {
     std::unique_ptr<juce::Button> snapValueBtn;
     std::unique_ptr<juce::Button> bypassBtn;
     std::unique_ptr<juce::Button> modeBtn;  // clip lane vs free-drawn curve lane
-    std::unique_ptr<juce::Button> deleteBtn;
+    std::unique_ptr<juce::Button> optionsBtn;
 };
+
+struct AutomationLaneHeaderLayout {
+    juce::Rectangle<int> title;
+    juce::Rectangle<int> parameterName;
+    juce::Rectangle<int> trackName;
+    juce::Rectangle<int> mode;
+    juce::Rectangle<int> options;
+    juce::Rectangle<int> quickActions;
+    juce::Rectangle<int> valueScale;
+    juce::Rectangle<int> resizeHandle;
+};
+
+AutomationLaneHeaderLayout computeAutomationLaneHeaderLayout(juce::Rectangle<int> laneBounds,
+                                                             bool expanded,
+                                                             bool resizeHandleAtTop,
+                                                             bool timelineOnLeft);
 
 /**
  * @brief Build and wire the header buttons for a lane, parented to `host`.
@@ -50,14 +65,10 @@ std::unique_ptr<AutoLaneHeaderButtons> makeAutoLaneHeaderButtons(AutomationLaneI
 void syncAutoLaneHeaderButtonStates(AutoLaneHeaderButtons& buttons, const AutomationLaneInfo& lane);
 
 /**
- * @brief Position the buttons within the lane's content area and sync their
- *        toggle state. Hidden when the lane is collapsed.
- * @param laneTopY Top of the lane (its header row) in the host's coordinates.
- * @param topInset Pixels of grab strip above the header (the master band puts
- *                 its resize handle on the top edge); 0 for bottom-handle hosts.
+ * @brief Position the buttons using the same geometry used for painting.
  */
 void layoutAutoLaneHeaderButtons(AutoLaneHeaderButtons& buttons, const AutomationLaneInfo& lane,
-                                 int laneTopY, int headerWidth, int topInset = 0);
+                                 const AutomationLaneHeaderLayout& layout);
 
 /// One tick on a lane's value axis: where it sits in [0, 1], and what it reads.
 using AutomationGridTick = std::pair<double, juce::String>;
@@ -83,13 +94,8 @@ std::vector<AutomationGridTick> thinAutomationGridTicks(std::vector<AutomationGr
 /**
  * @brief Paint a single automation lane header: background, parameter name, and
  *        the value tick marks / labels down the right edge of the header column.
- * @param laneTopY  Top of the lane in the host's coordinates.
- * @param width     Width of the header column (the labels flush to its right edge).
- * @param laneHeight Full lane height (header + curve + resize handle when expanded).
- * @param topInset  Pixels of grab strip above the header (top-handle hosts); 0
- *                  for bottom-handle hosts so per-track lanes are unchanged.
  */
-void paintAutomationLaneHeader(juce::Graphics& g, const AutomationLaneInfo& lane, int laneTopY,
-                               int width, int laneHeight, int topInset = 0);
+void paintAutomationLaneHeader(juce::Graphics& g, const AutomationLaneInfo& lane,
+                               const AutomationLaneHeaderLayout& layout, bool timelineOnLeft);
 
 }  // namespace magda

@@ -33,7 +33,8 @@ namespace magda::daw::engine_host {
 /** @brief Binds ARA plugins on tracks to their documents and keeps the regions current. */
 class AraTrackEditing final : private ClipManagerListener,
                               private ProjectManagerListener,
-                              private juce::Timer {
+                              private juce::Timer,
+                              private juce::AsyncUpdater {
   public:
     /// @p tempo is read whenever the plugins are handed the project's musical context; @p known
     /// is where a loaded instance's scanned description is found.
@@ -50,6 +51,14 @@ class AraTrackEditing final : private ClipManagerListener,
 
     /** @brief Archive every document under @p mediaDirectory; a project save does this. */
     void saveArchives(const juce::File& mediaDirectory);
+
+    /**
+     * @brief Hand the plugins the clip changes still waiting for the message loop.
+     *
+     * Clip changes reach the plugins once per message-loop pass, so a clip removed and put back
+     * in one go (an undo) never leaves them, nor its edits with it. A render flushes first.
+     */
+    void flush();
 
     /** @brief Drop the documents. After the host has let go of the devices bound to them. */
     void forgetProject();
@@ -69,6 +78,7 @@ class AraTrackEditing final : private ClipManagerListener,
     void projectSaved(const ProjectInfo& info) override;
     void projectPropertiesChanged() override;
     void timerCallback() override;
+    void handleAsyncUpdate() override;
 
     std::shared_ptr<Document> documentFor(juce::AudioPluginInstance& plugin);
     void sync(Document& document);

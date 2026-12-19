@@ -9,6 +9,7 @@
 
 #include "../audio/DeviceParameterDisplayTextProvider.hpp"
 #include "../core/Config.hpp"
+#include "../core/SelectionManager.hpp"
 #include "../core/ViewModeController.hpp"
 #include "../core/controllers/BindingRegistry.hpp"
 #include "../core/controllers/ControllerProfileRegistry.hpp"
@@ -34,9 +35,46 @@ void hookProjectState() {
             const auto& zoom = timelineState.zoom;
             auto& proj = ProjectManager::getInstance().getMutableProjectInfo();
             proj.horizontalZoom = zoom.horizontalZoom;
-            proj.verticalZoom = zoom.verticalZoom;
             proj.scrollX = zoom.scrollX;
-            proj.scrollY = zoom.scrollY;
+
+            const auto& selection = SelectionManager::getInstance();
+            ProjectWorkspaceSelection saved;
+            switch (selection.getSelectionType()) {
+                case SelectionType::Track:
+                case SelectionType::MultiTrack: {
+                    const auto& ids = selection.getSelectedTracks();
+                    saved.tracks.assign(ids.begin(), ids.end());
+                    std::sort(saved.tracks.begin(), saved.tracks.end());
+                    saved.primaryTrack = selection.getSelectedTrack();
+                    break;
+                }
+                case SelectionType::Clip:
+                case SelectionType::MultiClip: {
+                    const auto& ids = selection.getSelectedClips();
+                    saved.clips.assign(ids.begin(), ids.end());
+                    std::sort(saved.clips.begin(), saved.clips.end());
+                    break;
+                }
+                case SelectionType::Note:
+                    saved.clips.push_back(selection.getNoteSelection().clipId);
+                    break;
+                case SelectionType::AutomationLane:
+                    saved.automationLane = selection.getAutomationLaneSelection().laneId;
+                    break;
+                case SelectionType::AutomationClip:
+                    saved.automationLane = selection.getAutomationClipSelection().laneId;
+                    saved.automationClip = selection.getAutomationClipSelection().clipId;
+                    break;
+                case SelectionType::AutomationPoint:
+                    saved.automationLane = selection.getAutomationPointSelection().laneId;
+                    break;
+                default:
+                    saved.primaryTrack = selection.getSelectedTrack();
+                    if (saved.primaryTrack != INVALID_TRACK_ID)
+                        saved.tracks.push_back(saved.primaryTrack);
+                    break;
+            }
+            proj.workspaceSelection = std::move(saved);
 
             proj.markers.clear();
             proj.markers.reserve(timelineState.markers.size());

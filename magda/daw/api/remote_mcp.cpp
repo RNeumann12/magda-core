@@ -802,8 +802,33 @@ void McpEndpoint::callTool(const Call& call, const Completion& onComplete) {
                 // `structuredContent` as an object and a client rejects anything
                 // else. The wrap matches the tool's declared `outputSchema` exactly,
                 // so the two never disagree.
-                const auto structured =
+                auto structured =
                     wrapResult ? wrapArrayResult(response.result) : response.result;
+                // Rendered images (waveforms, timeline, screenshots) travel as MCP image
+                // content so the model sees them; the text copy keeps only their metadata.
+                juce::Array<juce::var> imageBlocks;
+                if (!wrapResult && (structured.hasProperty("image") || structured.hasProperty("images"))) {
+                    structured = structured.clone();
+                    const auto takeImage = [&imageBlocks](juce::var image) {
+                        auto* object = image.getDynamicObject();
+                        if (object == nullptr || image["data"].toString().isEmpty())
+                            return;
+                        auto block = makeObject();
+                        setProperty(block, "type", "image");
+                        setProperty(block, "data", image["data"]);
+                        setProperty(block, "mimeType", image["mimeType"]);
+                        imageBlocks.add(block);
+                        object->setProperty("data", "(sent as MCP image content)");
+                    };
+                    if (const auto* images = structured["images"].getArray()) {
+                        for (const auto& image : *images)
+                            takeImage(image);
+                        if (auto* object = structured.getDynamicObject())
+                            object->setProperty("image", structured["images"][0]);
+                    } else {
+                        takeImage(structured["image"]);
+                    }
+                }
 
                 // The serialized JSON goes in `content` as well as in
                 // `structuredContent`. The specification asks for it, and the reason
@@ -812,6 +837,7 @@ void McpEndpoint::callTool(const Call& call, const Completion& onComplete) {
                 // tool result for a call that succeeded. It carries the same wrapped
                 // shape, so text and structure never describe different things.
                 content.add(textContent(juce::JSON::toString(structured, true)));
+                content.addArray(imageBlocks);
                 setProperty(result, "structuredContent", structured);
                 setProperty(result, "isError", false);
             } else {
@@ -913,6 +939,7 @@ std::optional<RequestContext> McpEndpoint::requestContext(const Call& call, McpE
     context.clientName = call.clientName;
     context.transport = TRANSPORT_MCP;
     context.scopes = call.scopes;
+    context.cancellation = call.cancellation;
     context.deadline =
         std::chrono::steady_clock::now() + std::chrono::milliseconds(options_.defaultDeadlineMs);
 

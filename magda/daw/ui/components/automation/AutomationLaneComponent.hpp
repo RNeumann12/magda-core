@@ -176,7 +176,7 @@ class AutomationLaneComponent : public juce::Component,
     // Y of the header strip's top edge: below the resize handle in top-handle
     // mode, otherwise the component's top.
     int headerTop() const {
-        return resizeHandleAtTop_ ? RESIZE_HANDLE_HEIGHT : 0;
+        return resizeHandleAtTop_ && isExpanded() ? RESIZE_HANDLE_HEIGHT : 0;
     }
 
     // Resize helpers

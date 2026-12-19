@@ -13,6 +13,7 @@
 #include "SearchTextEditor.hpp"
 #include "core/PluginPreferences.hpp"
 #include "core/PresetManager.hpp"
+#include "core/TrackManager.hpp"
 
 namespace magda {}  // namespace magda
 
@@ -61,7 +62,9 @@ class PluginBrowserContent : public PanelContent,
                              public juce::TreeViewItem,
                              public juce::ChangeListener,
                              public magda::PluginPreferences::Listener,
-                             public magda::PresetManager::Listener {
+                             public magda::PresetManager::Listener,
+                             private magda::TrackManagerListener,
+                             private juce::Timer {
   public:
     PluginBrowserContent();
     ~PluginBrowserContent() override;
@@ -109,8 +112,28 @@ class PluginBrowserContent : public PanelContent,
   private:
     // UI Components
     SearchTextEditor searchBox_{"Search plugins"};
-    juce::TreeView pluginTree_;
+    class PluginTree : public juce::TreeView {
+      public:
+        std::function<bool()> onActivateLeaf;
+        bool keyPressed(const juce::KeyPress& key) override {
+            if (key == juce::KeyPress::returnKey && onActivateLeaf && onActivateLeaf())
+                return true;
+            return juce::TreeView::keyPressed(key);
+        }
+    };
+    PluginTree pluginTree_;
     juce::ComboBox viewModeSelector_;
+    juce::Label browserStatus_;
+    juce::TextButton scanSettings_;
+    juce::Label insertTarget_;
+    juce::TextButton addButton_{"Add"};
+    void updateInsertTarget();
+    void updateBrowserStatus();
+    void timerCallback() override;
+    bool addSelectedEntry();
+    void tracksChanged() override;
+    void trackSelectionChanged(TrackId trackId) override;
+    void trackPropertyChanged(int trackId) override;
 
     // View modes
     enum class ViewMode {

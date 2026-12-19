@@ -16,6 +16,7 @@ instance is created:
 | `silent` | Outputs silence |
 | `throw-on-state` | `setStateInformation` throws |
 | `crash-on-editor` | Opening the editor aborts the process (manual runs only) |
+| `parameter-fixtures` | Adds a choice, a narrow label, repeated labels, multiple numeric crossings, and a Hz/kHz display |
 
 ## Manual repro
 
@@ -28,3 +29,7 @@ MAGDA_DEBUG_PLUGIN_FAULTS=max-instances=1 make run-console
 ```
 
 Load "MAGDA Debug Plugin" on two tracks: the second slot should read "Failed to load".
+
+The workspace's `tests/plugins/test_scan_retry.py --parameter-checks --editor-output NAME`
+suite uses a named shared Windows Audio output and Python's `jsonschema` to test the fixture's
+parameter parser and native editor capture. Use a disposable audio endpoint.

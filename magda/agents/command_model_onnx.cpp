@@ -11,7 +11,6 @@
     #include <onnxruntime_cxx_api.h>
 
     #include <algorithm>
-    #include <cctype>
     #include <string>
     #include <unordered_map>
     #include <vector>
@@ -22,7 +21,7 @@
 // Port of prototypes/command-model-poc/model/encoder_parser.py:predict_dsl.
 // The steps, and where each lives:
 //
-//   1. word-split          CommandModel::predict's tokenizer (shared, below)
+//   1. word-split          CommandModel::tokenizeInput
 //   2. canon @mentions     canonForEncoder, here
 //   3. subword encode      UnigramTokenizer::encodeWords
 //   4. forward pass        ONNX Runtime
@@ -41,90 +40,6 @@ namespace {
 
 constexpr int kMaxLen = 64;  // subwords, matching model/data_encoder.py MAX_LEN
 
-// Mirrors dataset/tagging.py:_TOK plus _split_glued_units. Kept byte-identical
-// to command_model.cpp's tokenizer — both consume the same Python reference,
-// and tests/test_command_model.cpp locks that one to it.
-bool isCore(char c) {
-    auto u = static_cast<unsigned char>(c);
-    return (u >= 'A' && u <= 'Z') || (u >= 'a' && u <= 'z') || (u >= '0' && u <= '9') || c == '_' ||
-           c == '\'' || c == '-';
-}
-
-std::string toLowerAscii(const std::string& s) {
-    std::string out(s);
-    for (auto& c : out) {
-        auto u = static_cast<unsigned char>(c);
-        if (u >= 'A' && u <= 'Z')
-            c = static_cast<char>(u - 'A' + 'a');
-    }
-    return out;
-}
-
-bool splitGluedUnit(const std::string& tok, std::string& num, std::string& unit) {
-    static const char* kUnits[] = {"db",    "bar",      "bars",      "beat",
-                                   "beats", "semitone", "semitones", "st"};
-    size_t i = 0;
-    if (i < tok.size() && (tok[i] == '+' || tok[i] == '-'))
-        ++i;
-    const size_t digitsStart = i;
-    while (i < tok.size() && tok[i] >= '0' && tok[i] <= '9')
-        ++i;
-    if (i == digitsStart)
-        return false;
-    if (i < tok.size() && tok[i] == '.') {
-        size_t frac = i + 1;
-        while (frac < tok.size() && tok[frac] >= '0' && tok[frac] <= '9')
-            ++frac;
-        if (frac > i + 1)
-            i = frac;
-    }
-    if (i == tok.size())
-        return false;
-    const std::string tail = toLowerAscii(tok.substr(i));
-    for (const char* u : kUnits) {
-        if (tail == u) {
-            num = tok.substr(0, i);
-            unit = tok.substr(i);
-            return true;
-        }
-    }
-    return false;
-}
-
-std::vector<std::string> tokenizeWords(const std::string& text) {
-    std::vector<std::string> toks;
-    const size_t n = text.size();
-    size_t i = 0;
-    while (i < n) {
-        const size_t start = i;
-        size_t j = i;
-        if (text[j] == '@' || text[j] == '#')
-            ++j;
-        const size_t coreStart = j;
-        while (j < n && isCore(text[j]))
-            ++j;
-        if (j == coreStart) {
-            ++i;
-            continue;
-        }
-        if (j < n && text[j] == '.' && j + 1 < n && text[j + 1] >= '0' && text[j + 1] <= '9') {
-            ++j;
-            while (j < n && text[j] >= '0' && text[j] <= '9')
-                ++j;
-        }
-        const std::string tok = text.substr(start, j - start);
-        std::string num, unit;
-        if (splitGluedUnit(tok, num, unit)) {
-            toks.push_back(num);
-            toks.push_back(unit);
-        } else {
-            toks.push_back(tok);
-        }
-        i = j;
-    }
-    return toks;
-}
-
 // model/data_encoder.py:canon — collapse plugin references to opaque
 // placeholders so the model never learns plugin identities. Unlike the conv
 // net's canon, case is preserved: these encoders are cased and capitalisation
@@ -133,31 +48,6 @@ std::string canonForEncoder(const std::string& token) {
     if (!token.empty() && token[0] == '@')
         return token.find('.') != std::string::npos ? "<alias.param>" : "<alias>";
     return token;
-}
-
-// The app expands "@mention" into the DSL alias token "<mention>" before the
-// model sees it (for the LLM path). Restore the "@" the model was trained on.
-std::string expandAliasBrackets(const std::string& text) {
-    std::string out;
-    out.reserve(text.size());
-    size_t i = 0;
-    const size_t n = text.size();
-    while (i < n) {
-        if (text[i] == '<') {
-            const size_t close = text.find('>', i + 1);
-            if (close != std::string::npos && close > i + 1) {
-                const std::string inner = text.substr(i + 1, close - i - 1);
-                if (std::ranges::all_of(inner, isCore)) {
-                    out += "@" + inner;
-                    i = close + 1;
-                    continue;
-                }
-            }
-        }
-        out += text[i];
-        ++i;
-    }
-    return out;
 }
 
 }  // namespace
@@ -223,7 +113,7 @@ bool CommandModelOnnx::isInstalled(const std::filesystem::path& dir) {
 
 CommandModel::Prediction CommandModelOnnx::predict(const std::string& text) const {
     CommandModel::Prediction out;
-    const auto words = tokenizeWords(expandAliasBrackets(text));
+    const auto words = CommandModel::tokenizeInput(text);
     out.tokens = words;
     if (words.empty())
         return out;

@@ -139,10 +139,8 @@ TEST_CASE("MixAnalysisAgent: live analysis of a full mix", "[.][mix_analysis][ll
     MixAnalysisAgent agent;
     auto result = agent.generate(mix);
 
-    if (result.hasError) {
-        WARN("Mix analysis not run (LLM not configured?): " << result.error);
-        return;
-    }
+    INFO(result.error);
+    REQUIRE_FALSE(result.hasError);
 
     std::cout << "\n==== payload (" << result.payload.size() << " chars) ====\n"
               << result.payload << "\n==== analysis (" << result.wallSeconds << "s) ====\n"

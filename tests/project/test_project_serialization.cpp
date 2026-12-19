@@ -33,6 +33,7 @@
 #include "magda/daw/media_db/MediaDbMetadata.hpp"
 #include "magda/daw/project/ProjectManager.hpp"
 #include "magda/daw/project/serialization/ProjectSerializer.hpp"
+#include "magda/daw/audio/plugin_manager/ExternalPluginState.hpp"
 
 using namespace magda;
 using Catch::Approx;
@@ -4479,4 +4480,117 @@ TEST_CASE("The preset names a device and a track show survive a roundtrip",
     REQUIRE(ProjectSerializer::deserializeDeviceInfo(
         ProjectSerializer::serializeDeviceInfo(plainDevice), plainDeviceLoaded));
     CHECK(plainDeviceLoaded.presetName.isEmpty());
+}
+
+TEST_CASE("Project JSON text matches juce::JSON byte for byte", "[project][serialization]") {
+    auto object = std::make_unique<juce::DynamicObject>();
+    object->setProperty("plain", "abc");
+    object->setProperty("escapes", juce::String("q\"b\\s/\b\f\t\r\n") + juce::String::charToString(1) +
+                                       juce::String::charToString(31));
+    object->setProperty("unicode", juce::String(juce::CharPointer_UTF8("\xc3\xa4\xe2\x82\xac \xf0\x9f\x8e\xb8")));
+    object->setProperty("empty", juce::String());
+    object->setProperty("numbers", juce::Array<juce::var>{1, -2.5, 1.0e-20, 3.14159265358979, true, false, juce::var()});
+    object->setProperty("nested", juce::Array<juce::var>{juce::Array<juce::var>{}, juce::var(new juce::DynamicObject())});
+    const juce::var json(object.release());
+    CHECK(ProjectSerializer::toJsonText(json) == juce::JSON::toString(json, true));
+}
+
+// Hidden: MAGDA_BENCH_MGD=<a saved .mgd or .autosave> times the project write on real data.
+TEST_CASE("Project JSON write benchmark", "[.savebench]") {
+    const auto path = juce::SystemStats::getEnvironmentVariable("MAGDA_BENCH_MGD", {});
+    REQUIRE(path.isNotEmpty());
+    juce::FileInputStream in{juce::File(path)};
+    juce::GZIPDecompressorInputStream gz(in);
+    const auto json = juce::JSON::parse(gz.readEntireStreamAsString());
+    REQUIRE(json.isObject());
+    auto t = juce::Time::getMillisecondCounterHiRes();
+    const auto juceText = juce::JSON::toString(json, true);
+    const auto juceMs = juce::Time::getMillisecondCounterHiRes() - t;
+    t = juce::Time::getMillisecondCounterHiRes();
+    const auto ourText = ProjectSerializer::toJsonText(json);
+    const auto ourMs = juce::Time::getMillisecondCounterHiRes() - t;
+    CHECK(ourText == juceText);
+    const auto out = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("bench.mgd");
+    t = juce::Time::getMillisecondCounterHiRes();
+    REQUIRE(ProjectSerializer::writeProjectJson(out, json));
+    const auto writeMs = juce::Time::getMillisecondCounterHiRes() - t;
+    std::printf("%.1f MB JSON | juce::JSON %.0f ms | toJsonText %.0f ms | writeProjectJson %.0f ms (%.1f MB)\n",
+                juceText.getNumBytesAsUTF8() / 1.0e6, juceMs, ourMs, writeMs, out.getSize() / 1.0e6);
+    out.deleteFile();
+}
+
+// Local JUCE speed-ups (juce_MemoryBlock.cpp, juce_XmlElement.cpp) must not change a byte.
+TEST_CASE("Patched JUCE base64 matches the per-character encoding", "[project][serialization]") {
+    juce::Random random(42);
+    for (int size : {0, 1, 2, 3, 4, 5, 6, 7, 31, 32, 33, 1000, 65537}) {
+        juce::MemoryBlock block(static_cast<size_t>(size));
+        random.fillBitsRandomly(block.getData(), block.getSize());
+        static const char table[] = ".ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+";
+        juce::String expected = juce::String(size) + ".";
+        const auto numChars = ((static_cast<size_t>(size) << 3) + 5) / 6;
+        std::string chars;
+        for (size_t c = 0; c < numChars; ++c)
+            chars += table[block.getBitRange(c * 6, 6)];
+        expected += juce::String(chars);
+        CHECK(block.toBase64Encoding() == expected);
+        juce::MemoryBlock back;
+        CHECK(back.fromBase64Encoding(block.toBase64Encoding()));
+        CHECK(back == block);
+    }
+}
+
+TEST_CASE("Patched JUCE XML escaping writes the same entities", "[project][serialization]") {
+    juce::XmlElement element("e");
+    element.setAttribute("v", juce::String(juce::CharPointer_UTF8("a&b<c>d\"e\nf\xc3\xa4g")));
+    element.addTextElement(juce::String(juce::CharPointer_UTF8("t&x<y>z\nend\xc3\xbc")));
+    CHECK(element.toString(juce::XmlElement::TextFormat().singleLine().withoutHeader()) ==
+          juce::String(juce::CharPointer_UTF8(
+              "<e v=\"a&amp;b&lt;c&gt;d&quot;e&#10;f&#228;g\">t&amp;x&lt;y&gt;z\nend&#252;</e>")));
+}
+
+// Hidden: MAGDA_BENCH_MGD=<project holding a big plugin state>, MAGDA_BENCH_PLUGIN=<device name>.
+TEST_CASE("Plugin state capture benchmark", "[.statebench]") {
+    const auto path = juce::SystemStats::getEnvironmentVariable("MAGDA_BENCH_MGD", {});
+    const auto wanted = juce::SystemStats::getEnvironmentVariable("MAGDA_BENCH_PLUGIN", {});
+    juce::FileInputStream in{juce::File(path)};
+    juce::GZIPDecompressorInputStream gz(in);
+    const auto json = juce::JSON::parse(gz.readEntireStreamAsString());
+    juce::var device;
+    std::function<void(const juce::var&)> find = [&](const juce::var& v) {
+        if (auto* o = v.getDynamicObject()) {
+            if (o->getProperty("name").toString() == wanted && o->hasProperty("pluginState"))
+                device = v;
+            for (auto& p : o->getProperties()) find(p.value);
+        } else if (auto* a = v.getArray()) {
+            for (auto& e : *a) find(e);
+        }
+    };
+    find(json);
+    REQUIRE(device.isObject());
+    juce::VST3PluginFormat format;
+    juce::OwnedArray<juce::PluginDescription> found;
+    format.findAllTypesForFile(found, device["fileOrIdentifier"].toString());
+    REQUIRE(!found.isEmpty());
+    juce::String error;
+    auto instance = format.createInstanceFromDescription(*found.getFirst(), 48000.0, 512, error);
+    REQUIRE(instance != nullptr);
+    juce::MemoryBlock saved;
+    REQUIRE(saved.fromBase64Encoding(device["pluginState"].toString()));
+    instance->setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+    const auto ms = [](auto&& fn) {
+        const auto t = juce::Time::getMillisecondCounterHiRes();
+        fn();
+        return juce::Time::getMillisecondCounterHiRes() - t;
+    };
+    juce::MemoryBlock chunk;
+    const auto tState = ms([&] { instance->getStateInformation(chunk); });
+    juce::MemoryBlock preset;
+    const auto tPreset = ms([&] { preset = instance->getVST3Client()->getPreset(); });
+    juce::String encoded;
+    const auto tBase64 = ms([&] { encoded = chunk.toBase64Encoding(); });
+    const auto tCapture = ms([&] { CHECK(magda::captureExternalPluginState(*instance).has_value()); });
+    std::printf("restored %.1f MB | getStateInformation %.0f ms (%.1f MB) | getPreset %.0f ms (%.1f MB) | "
+                "toBase64 %.0f ms | captureExternalPluginState %.0f ms\n",
+                saved.getSize() / 1.0e6, tState, chunk.getSize() / 1.0e6, tPreset, preset.getSize() / 1.0e6,
+                tBase64, tCapture);
 }

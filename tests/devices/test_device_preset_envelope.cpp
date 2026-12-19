@@ -11,6 +11,7 @@
 #include "magda/daw/audio/plugins/DeviceCatalogParameters.hpp"
 #include "magda/daw/audio/plugins/DeviceStateDocument.hpp"
 #include "magda/daw/audio/plugins/compiled/MagdaPolySynthCompiledPlugin.hpp"
+#include "ScopedPresetEnvironment.hpp"
 #include "magda/daw/core/AppPaths.hpp"
 #include "magda/daw/core/Config.hpp"
 #include "magda/daw/core/DevicePresetEnvelope.hpp"
@@ -53,6 +54,7 @@ struct ScratchPresets {
                                                                                           ".mps");
     }
 
+    magda::test::ScopedPresetEnvironment environment;
     juce::File root;
     std::string previous;
 };

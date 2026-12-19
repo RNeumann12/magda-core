@@ -246,25 +246,48 @@ class CountingSink final : public engine::OfflineRenderSink {
     std::int64_t samples_ = 0;
 };
 
-/** @brief Hands each block on and keeps the loudest sample, for normalising. */
-class PeakSink final : public engine::OfflineRenderSink {
+/** @brief Hands each block on and measures what normalising and the file's width need. */
+class MeasuringSink final : public engine::OfflineRenderSink {
   public:
-    explicit PeakSink(engine::OfflineRenderSink& target) : target_(target) {}
+    explicit MeasuringSink(engine::OfflineRenderSink& target) : target_(target) {}
 
     void write(const juce::AudioBuffer<float>& block, int numSamples) override {
         for (auto channel = 0; channel < block.getNumChannels(); ++channel)
             peak_ = std::max(peak_, block.getMagnitude(channel, 0, numSamples));
 
+        if (block.getNumChannels() >= 2) {
+            const auto* left = block.getReadPointer(0);
+            const auto* right = block.getReadPointer(1);
+            for (auto i = 0; i < numSamples; ++i) {
+                const auto mid = 0.5 * (static_cast<double>(left[i]) + right[i]);
+                const auto side = 0.5 * (static_cast<double>(left[i]) - right[i]);
+                midPeak_ = std::max(midPeak_, static_cast<float>(std::abs(mid)));
+                midEnergy_ += mid * mid;
+                sideEnergy_ += side * side;
+            }
+        }
+
         target_.write(block, numSamples);
     }
 
-    float peak() const {
-        return peak_;
+    float peak(bool mono) const {
+        return mono ? midPeak_ : peak_;
+    }
+
+    /// Whether the side signal stays kMonoUnlessWideSideDb or more below the mid.
+    bool isNarrow() const {
+        if (sideEnergy_ <= 0.0)
+            return true;
+        return midEnergy_ > 0.0 && 10.0 * std::log10(sideEnergy_ / midEnergy_) <
+                                       kMonoUnlessWideSideDb;
     }
 
   private:
     engine::OfflineRenderSink& target_;
     float peak_ = 0.0f;
+    float midPeak_ = 0.0f;
+    double midEnergy_ = 0.0;
+    double sideEnergy_ = 0.0;
 };
 
 std::int64_t samplesFor(double seconds, double sampleRate) {
@@ -283,9 +306,10 @@ void writeSilence(engine::AudioFileSink& sink, std::int64_t samples, int blockSi
  * @brief Write @p source into @p target at @p gain, a block at a time.
  *
  * The render went to float first, so the gain lands ahead of the target's
- * dither rather than on a grid that was already rounded.
+ * dither rather than on a grid that was already rounded. @p mono averages L and
+ * R into the first channel, which is the one a mono target takes.
  */
-bool copyScaled(const juce::File& source, engine::AudioFileSink& target, float gain,
+bool copyScaled(const juce::File& source, engine::AudioFileSink& target, float gain, bool mono,
                 int blockSize) {
     juce::AudioFormatManager formats;
     formats.registerBasicFormats();
@@ -299,7 +323,12 @@ bool copyScaled(const juce::File& source, engine::AudioFileSink& target, float g
         const auto numSamples =
             static_cast<int>(std::min<juce::int64>(blockSize, reader->lengthInSamples - position));
         reader->read(&block, 0, numSamples, position, true, true);
-        block.applyGain(0, numSamples, gain);
+        if (mono) {
+            block.addFrom(0, 0, block, 1, 0, numSamples);
+            block.applyGain(0, 0, numSamples, 0.5f * gain);
+        } else {
+            block.applyGain(0, numSamples, gain);
+        }
         target.write(block, numSamples);
     }
 
@@ -477,7 +506,10 @@ class EngineOfflineRenderTask final : public OfflineRenderTask {
         cancel_ = shouldCancel;
         progress_ = onProgress;
 
-        const auto result = runtime_->request.shouldNormalise ? renderNormalised() : renderDirect();
+        const auto& request = runtime_->request;
+        const auto twoPass =
+            request.shouldNormalise || request.channels != OfflineRenderChannels::Stereo;
+        const auto result = twoPass ? renderTwoPass() : renderDirect();
         if (result.success && progress_)
             progress_(1.0f);
 
@@ -486,7 +518,7 @@ class EngineOfflineRenderTask final : public OfflineRenderTask {
 
   private:
     OfflineRenderResult renderDirect() {
-        auto sink = openDestination();
+        auto sink = openDestination(false);
         if (sink == nullptr)
             return {false, "Could not open " + runtime_->request.destination.getFullPathName()};
 
@@ -499,7 +531,9 @@ class EngineOfflineRenderTask final : public OfflineRenderTask {
         return finish(*sink);
     }
 
-    OfflineRenderResult renderNormalised() {
+    /// Render to float first, for what only the whole render can decide: the
+    /// normalising gain and whether the file is mono.
+    OfflineRenderResult renderTwoPass() {
         const auto& request = runtime_->request;
         const juce::TemporaryFile pass(request.destination.withFileExtension("wav"));
 
@@ -509,32 +543,37 @@ class EngineOfflineRenderTask final : public OfflineRenderTask {
                                                         .dither = engine::DitherMode::none},
                                                        runtime_->context);
         if (floatSink == nullptr)
-            return {false, "Could not open a file to normalise into"};
+            return {false, "Could not open a file to render into"};
 
-        PeakSink peak(*floatSink);
-        auto rendered = render(peak, kRenderShareWhenNormalising);
+        MeasuringSink measured(*floatSink);
+        auto rendered = render(measured, kRenderShareWhenNormalising);
         if (!rendered.success)
             return rendered;
         if (!floatSink->close())
-            return {false, "Could not write the render to normalise"};
+            return {false, "Could not write the first render pass"};
 
-        auto sink = openDestination();
+        const auto mono =
+            request.channels == OfflineRenderChannels::Mono ||
+            (request.channels == OfflineRenderChannels::MonoUnlessWide && measured.isNarrow());
+
+        auto sink = openDestination(mono);
         if (sink == nullptr)
             return {false, "Could not open " + request.destination.getFullPathName()};
 
         writeLeadIn(*sink);
 
+        const auto peak = measured.peak(mono);
         const auto gain =
-            peak.peak() > 0.0f
-                ? juce::Decibels::decibelsToGain(request.normaliseToLevelDb) / peak.peak()
+            request.shouldNormalise && peak > 0.0f
+                ? juce::Decibels::decibelsToGain(request.normaliseToLevelDb) / peak
                 : 1.0f;
-        if (!copyScaled(pass.getFile(), *sink, gain, runtime_->context.maxBlockSize))
-            return {false, "Could not write the normalised render"};
+        if (!copyScaled(pass.getFile(), *sink, gain, mono, runtime_->context.maxBlockSize))
+            return {false, "Could not write the render"};
 
         return finish(*sink);
     }
 
-    std::unique_ptr<engine::AudioFileSink> openDestination() const {
+    std::unique_ptr<engine::AudioFileSink> openDestination(bool mono) const {
         const auto& request = runtime_->request;
         auto metadata = runtime_->metadata;
         metadata.tempo = runtime_->tempo.bpmAt(request.range.start.value);
@@ -547,9 +586,11 @@ class EngineOfflineRenderTask final : public OfflineRenderTask {
             metadata.tempo.reset();
             metadata.beats.reset();
         }
+        auto context = runtime_->context;
+        if (mono)
+            context.numChannels = 1;
         return engine::AudioFileSink::create(runtime_->request.destination,
-                                             fileSpecFor(request, std::move(metadata)),
-                                             runtime_->context);
+                                             fileSpecFor(request, std::move(metadata)), context);
     }
 
     void writeLeadIn(engine::AudioFileSink& sink) const {

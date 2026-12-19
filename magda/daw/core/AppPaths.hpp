@@ -82,6 +82,8 @@ juce::File drumkitsDir();            // presetsDir() / "Drumkits"
 juce::File themesDir();              // userDocuments / "MAGDA" / "Themes"
 
 juce::File configFile();                                      // alwaysOSDefault() / "config.json"
+/** Scratch directory within an explicitly isolated test profile, or an empty File. */
+juce::File isolatedTestScratchDirectory();
 juce::File pluginMetadataFile();                              // dataDir() / "plugin_metadata.db"
 juce::File pluginListFile();                                  // dataDir() / "PluginList.xml"
 juce::File pluginCacheFile();                                 // dataDir() / "PluginCache.json"

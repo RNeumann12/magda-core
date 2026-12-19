@@ -86,6 +86,14 @@ void MasterAutomationHeaderPanel::setVerticalZoom(double zoom) {
     repaint();
 }
 
+void MasterAutomationHeaderPanel::setTimelineOnLeft(bool onLeft) {
+    if (timelineOnLeft_ == onLeft)
+        return;
+    timelineOnLeft_ = onLeft;
+    layoutButtons();
+    repaint();
+}
+
 void MasterAutomationHeaderPanel::paint(juce::Graphics& g) {
     auto& manager = AutomationManager::getInstance();
     int y = 0;
@@ -94,10 +102,9 @@ void MasterAutomationHeaderPanel::paint(juce::Graphics& g) {
         if (!lane)
             continue;
         int h = laneHeightPx(*lane, verticalZoom_);
-        // Master-band lanes carry the resize handle on the top edge, so inset
-        // the header below it to line up with the lane content.
-        paintAutomationLaneHeader(g, *lane, y, getWidth(), h,
-                                  AutomationLaneComponent::RESIZE_HANDLE_HEIGHT);
+        const auto layout = computeAutomationLaneHeaderLayout({0, y, getWidth(), h},
+                                                             lane->expanded, true, timelineOnLeft_);
+        paintAutomationLaneHeader(g, *lane, layout, timelineOnLeft_);
         y += h;
     }
 }
@@ -148,11 +155,14 @@ void MasterAutomationHeaderPanel::layoutButtons() {
         const auto* lane = manager.getLane(laneId);
         if (!lane)
             continue;
+        const int h = laneHeightPx(*lane, verticalZoom_);
         const auto it = std::ranges::find(buttons_, laneId, laneIdOf);
-        if (it != buttons_.end())
-            layoutAutoLaneHeaderButtons(**it, *lane, y, getWidth(),
-                                        AutomationLaneComponent::RESIZE_HANDLE_HEIGHT);
-        y += laneHeightPx(*lane, verticalZoom_);
+        if (it != buttons_.end()) {
+            const auto layout = computeAutomationLaneHeaderLayout(
+                {0, y, getWidth(), h}, lane->expanded, true, timelineOnLeft_);
+            layoutAutoLaneHeaderButtons(**it, *lane, layout);
+        }
+        y += h;
     }
 }
 

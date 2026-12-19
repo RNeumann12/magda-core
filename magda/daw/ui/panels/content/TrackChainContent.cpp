@@ -587,6 +587,18 @@ class TrackChainContent::ChainContainer : public juce::Component,
     // "Drop a device here, or press [+]" under the add button, the + drawn as a keycap.
     void paintEmptyHint(juce::Graphics& g, juce::Rectangle<int> target) const {
         const auto font = FontManager::getInstance().getUIFont(12.0f);
+        if (target.getHeight() < 72) {
+            const auto button = owner_.addDeviceButton_.getBounds();
+            if (button.isEmpty())
+                return;
+            g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_DIM));
+            g.setFont(font);
+            g.drawText("Add or drop a device",
+                       target.withTrimmedLeft(button.getRight() - target.getX() + 10)
+                           .withTrimmedRight(8),
+                       juce::Justification::centredLeft);
+            return;
+        }
         const juce::String text = "Drop a device here, or press";
         constexpr int keySize = 18;
         constexpr int keyGap = 6;
@@ -1774,7 +1786,8 @@ void TrackChainContent::layoutChainContent() {
     int availableWidth = viewportBounds.getWidth();
 
     // Below NODE_HEIGHT the viewport scrolls vertically.
-    const int chainHeight = juce::jmax(NODE_HEIGHT, viewportHeight);
+    const int chainHeight =
+        nodeComponents_.empty() ? viewportHeight : juce::jmax(NODE_HEIGHT, viewportHeight);
 
     // Add left padding during drag/drop to show insertion indicator before first node
     bool isDraggingOrDropping = dragOriginalIndex_ >= 0 || dropInsertIndex_ >= 0;
@@ -1808,8 +1821,14 @@ void TrackChainContent::layoutChainContent() {
     if (nodeComponents_.empty()) {
         constexpr int buttonSize = 28;
         const auto target = emptyDropTargetBounds();
-        addDeviceButton_.setBounds(target.getCentreX() - buttonSize / 2,
-                                   target.getCentreY() - buttonSize + 2, buttonSize, buttonSize);
+        if (target.getHeight() < 72) {
+            auto action = target.reduced(8, 0).removeFromLeft(buttonSize);
+            addDeviceButton_.setBounds(action.withSizeKeepingCentre(
+                action.getWidth(), juce::jmin(buttonSize, action.getHeight())));
+        } else {
+            addDeviceButton_.setBounds(target.getCentreX() - buttonSize / 2,
+                                       target.getCentreY() - buttonSize + 2, buttonSize, buttonSize);
+        }
     } else {
         constexpr int buttonSize = 20;
         addDeviceButton_.setBounds(
@@ -1831,8 +1850,9 @@ HeightRange TrackChainContent::getHeightRange() const {
 juce::Rectangle<int> TrackChainContent::emptyDropTargetBounds() const {
     const auto container = chainContainer_->getLocalBounds();
     const auto visible = chainViewport_->getViewArea();
-    return visible.withSizeKeepingCentre(juce::jmin(380, container.getWidth() - 16),
-                                         juce::jmin(150, visible.getHeight() - 16));
+    const auto inset = visible.reduced(8);
+    return inset.withSizeKeepingCentre(juce::jmin(380, juce::jmin(container.getWidth(), inset.getWidth())),
+                                       juce::jmin(150, inset.getHeight()));
 }
 
 juce::Rectangle<int> TrackChainContent::appendSlotBounds() const {
@@ -2506,6 +2526,8 @@ void TrackChainContent::layoutHeader(juce::Rectangle<int> headerBounds) {
 
     const bool isMaster = track != nullptr && track->type == magda::TrackType::Master;
     auto area = headerBounds.reduced(8, 2);
+    const bool wrapped = headerBounds.getHeight() >= 56;
+    const auto mixRow = wrapped ? area.removeFromTop(headerBounds.getHeight() / 2) : area;
     std::vector<int> dividers;
     const auto dividerLeft = [&] {
         area.removeFromLeft(groupGap);
@@ -2538,6 +2560,17 @@ void TrackChainContent::layoutHeader(juce::Rectangle<int> headerBounds) {
         dividerLeft();
     }
 
+    const auto placeAnalysis = [&] {
+        placeRight(*levelsToggleButton_);
+        placeRight(*specToggleButton_);
+        placeRight(*oscToggleButton_);
+        placeRight(*postFxPanelButton_);
+    };
+    if (wrapped) {
+        placeAnalysis();
+        area = mixRow;
+    }
+
     // Right, outermost first: power | gain, pan | MIDI, mute, solo | analysis views.
     if (!isMaster) {
         placeRight(*chainBypassButton_);
@@ -2556,16 +2589,15 @@ void TrackChainContent::layoutHeader(juce::Rectangle<int> headerBounds) {
         midiLed_.setBounds(area.removeFromRight(iconWidth));
     soloButton_.setVisible(!isMaster);
     panField_.setVisible(!isMaster);
-    dividerRight();
-    placeRight(*levelsToggleButton_);
-    placeRight(*specToggleButton_);
-    placeRight(*oscToggleButton_);
-    placeRight(*postFxPanelButton_);
+    if (!wrapped) {
+        dividerRight();
+        placeAnalysis();
+    }
 
     area.removeFromRight(groupGap);
     trackTitle_.setBounds(area);
     headerDividers_.setBounds(headerBounds);
-    headerDividers_.setDividers(std::move(dividers));
+    headerDividers_.setDividers(wrapped ? std::vector<int>{} : std::move(dividers));
 }
 
 void TrackChainContent::hideHeaderControls() {

@@ -21,6 +21,7 @@
 #include "audio/MidiBridge.hpp"
 #include "audio/io/AudioIOControl.hpp"
 #include "core/AutomationManager.hpp"
+#include "core/ClipManager.hpp"
 #include "core/TrackManager.hpp"
 #include "ui/components/common/CollapsibleSectionHeader.hpp"
 
@@ -39,6 +40,7 @@ namespace magda::daw::ui {
  * - Clip count
  */
 class TrackInspector : public BaseInspector,
+                       private magda::ClipManagerListener,
                        public magda::TrackManagerListener,
                        public magda::AutomationManagerListener,
                        public magda::MidiBridge::Listener,
@@ -161,6 +163,9 @@ class TrackInspector : public BaseInspector,
     CollapsibleSectionHeader routingHeader_{"Routing", "trackInspector.routing"};
     CollapsibleSectionHeader sendsHeader_{"Sends", "trackInspector.sends"};
     CollapsibleSectionHeader clipsHeader_{"Clips", "trackInspector.clips"};
+    juce::Label signalGroup_;
+    juce::Label devicesGroup_;
+    juce::Label contentGroup_;
     bool controlsShown_ = false;
 
     // The track's own mods and macros; the master's live in masterView_.
@@ -206,6 +211,7 @@ class TrackInspector : public BaseInspector,
     void rebuildSendsUI();
     void syncFxList();
     void updateLatency();
+    void clipsChanged() override;
 
     /** Lays out every section in @p height with the FX list given @p fxListHeight; returns
      *  the height left over below the last one. */

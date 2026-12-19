@@ -4,7 +4,10 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_audio_processors/juce_audio_processors.h>
 
+#include <algorithm>
 #include <memory>
+#include <tuple>
+#include <vector>
 
 #include "JuceTestStateGuard.hpp"
 #include "magda/daw/audio/AraTracks.hpp"
@@ -83,6 +86,7 @@ class AraTrackEditingTest final : public juce::UnitTest {
 
         {
             AraTrackEditing editing(formats_, known_, tempo);
+            editing_ = &editing;
             editing.notify = [this](const juce::String& message) { messages_.add(message); };
             auto device = load();
             if (device == nullptr)
@@ -94,15 +98,18 @@ class AraTrackEditingTest final : public juce::UnitTest {
             testFollowsAMovedClip(*device);
             testPlaysAReversedClipRaw(*device);
             testPlaysALoopingClipOnce(*device);
+            testKeepsARegionThroughAnUndo(*device);
             testArchives(editing);
 
             // Devices first, as the host lets them go, then the documents.
             device.reset();
             juce::MessageManager::getInstance()->runDispatchLoopUntil(20);
             editing.forgetProject();
+            editing_ = nullptr;
         }
 
         testRestoresFromTheArchive(folder);
+        testKeepsEdits(file);
         testFindsTheAraPluginOnATrack();
 
         magda::test::resetJuceProjectState();
@@ -170,7 +177,7 @@ class AraTrackEditingTest final : public juce::UnitTest {
         auto& clips = magda::ClipManager::getInstance();
         const auto before = prepares(device);
         clips.getClip(clip_)->setPlacementBeats(8.0, 4.0);
-        clips.forceNotifyClipPropertyChanged(clip_);
+        changed();
 
         expectEquals(mismatches(blockAt(device, 4.0), 0), 0, "at the new start");
         expectEquals(mismatches(blockAt(device, 2.0), -kFileSamples), 0, "at the old: silence");
@@ -189,12 +196,12 @@ class AraTrackEditingTest final : public juce::UnitTest {
         beginTest("A reversed clip plays raw through the plugin: reverse stands down there");
         auto& clips = magda::ClipManager::getInstance();
         clips.getClip(clip_)->primaryEvent()->reversed = true;
-        clips.forceNotifyClipPropertyChanged(clip_);
+        changed();
 
         expectEquals(mismatches(blockAt(device, 4.0), 0), 0, "forwards, from the file's start");
 
         clips.getClip(clip_)->primaryEvent()->reversed = false;
-        clips.forceNotifyClipPropertyChanged(clip_);
+        changed();
     }
 
     void testPlaysALoopingClipOnce(EngineExternalDevice& device) {
@@ -204,14 +211,34 @@ class AraTrackEditingTest final : public juce::UnitTest {
         clip->loopEnabled = true;
         clip->primaryEvent()->loopStartSamples = 0;
         clip->primaryEvent()->loopLengthSamples = static_cast<std::int64_t>(0.5 * kRate);
-        clips.forceNotifyClipPropertyChanged(clip_);
+        changed();
 
         // Three quarters of a second in is past the loop's end, and still the file, not a wrap.
         expectEquals(mismatches(blockAt(device, 4.75), static_cast<int>(0.75 * kRate)), 0);
 
         clip = clips.getClip(clip_);
         clip->loopEnabled = false;
-        clips.forceNotifyClipPropertyChanged(clip_);
+        changed();
+    }
+
+    /** @brief Tell the editing @p clip changed, and let it act as the message loop would. */
+    void changed(magda::ClipId clip = magda::INVALID_CLIP_ID) {
+        magda::ClipManager::getInstance().forceNotifyClipPropertyChanged(
+            clip == magda::INVALID_CLIP_ID ? clip_ : clip);
+        editing_->flush();
+    }
+
+    void testKeepsARegionThroughAnUndo(EngineExternalDevice& device) {
+        beginTest("A clip removed and put back in one go never leaves the plugin");
+        auto& clips = magda::ClipManager::getInstance();
+        const auto before = prepares(device);
+        const auto saved = *clips.getClip(clip_);
+        clips.deleteClip(clip_);
+        clips.restoreClip(saved);
+        editing_->flush();
+
+        expectEquals(prepares(device), before, "its region was never dropped");
+        expectEquals(mismatches(blockAt(device, 4.0), 0), 0, "and it still plays");
     }
 
     void testArchives(AraTrackEditing& editing) {
@@ -258,6 +285,158 @@ class AraTrackEditingTest final : public juce::UnitTest {
             .deleteFile();
     }
 
+    /** @brief The fixture's archive: per modification, its ID, its source's and its edited mark. */
+    struct FixtureArchive {
+        juce::String archiveId;
+        juce::String magic;
+        std::vector<std::tuple<juce::String, juce::String, bool>> modifications;
+        int restores = 0;
+
+        static FixtureArchive read(const juce::File& file) {
+            FixtureArchive archive;
+            juce::FileInputStream in(file);
+            if (!in.openedOk() || in.readNextLine() != "MAGDA-ARA 1")
+                return archive;
+            archive.archiveId = in.readNextLine();
+            juce::MemoryBlock data;
+            in.readIntoMemoryBlock(data);
+            juce::MemoryInputStream body(data, false);
+            archive.magic = body.readString();
+            const auto count = body.readInt();
+            for (int i = 0; i < count && !body.isExhausted(); ++i) {
+                auto id = body.readString();
+                auto source = body.readString();
+                archive.modifications.emplace_back(id, source, body.readInt() != 0);
+            }
+            archive.restores = body.isExhausted() ? 0 : body.readInt();
+            return archive;
+        }
+
+        void write(const juce::File& file) const {
+            file.deleteFile();
+            juce::FileOutputStream out(file);
+            out << "MAGDA-ARA 1\n" << archiveId << "\n";
+            out.writeString(magic);
+            out.writeInt(static_cast<int>(modifications.size()));
+            for (const auto& [id, source, edited] : modifications) {
+                out.writeString(id);
+                out.writeString(source);
+                out.writeInt(edited ? 1 : 0);
+            }
+            out.writeInt(restores);
+        }
+
+        /** @brief Whether @p clip's modification is in the archive and marked edited. */
+        bool edited(magda::ClipId clip) const {
+            const auto prefix = "clip:" + juce::String(clip) + "/";
+            return std::ranges::any_of(modifications, [&prefix](const auto& m) {
+                return std::get<0>(m).startsWith(prefix) && std::get<2>(m);
+            });
+        }
+    };
+
+    void testKeepsEdits(const juce::File& file) {
+        // Two tracks with the plugin in their chains, as a project lists them before any binds.
+        auto& service = magda::PluginService::getInstance();
+        if (service.knownList() == nullptr)
+            service.useOwnList();
+        service.knownList()->addType(plugin_);
+        service.knownList()->sendSynchronousChangeMessage();
+        auto& tracks = magda::TrackManager::getInstance();
+        magda::DeviceInfo device;
+        device.name = plugin_.name;
+        device.format = magda::PluginFormat::VST3;
+        device.uniqueId = plugin_.createIdentifierString();
+        const auto leadTrack = tracks.createTrack("Lead");
+        const auto harmonyTrack = tracks.createTrack("Harmony");
+        const auto firstDevice = tracks.addDeviceToTrack(leadTrack, device);
+        const auto secondDevice = tracks.addDeviceToTrack(harmonyTrack, device);
+
+        auto& clips = magda::ClipManager::getInstance();
+        const auto lead = clips.createAudioClipBeats(leadTrack, 4.0, 4.0, file.getFullPathName());
+        const auto second = clips.createAudioClipBeats(harmonyTrack, 4.0, 4.0,
+                                                       file.getFullPathName());
+        const auto archiveFile = AraTrackEditing::archiveFile(
+            magda::ProjectManager::getInstance().getMediaDirectory(),
+            plugin_.createIdentifierString());
+
+        // Both tracks' clips edited, as a project saved after editing each would hold them.
+        {
+            AraTrackEditing editing(formats_, known_, tempo);
+            auto first = load();
+            auto other = load();
+            if (first == nullptr || other == nullptr)
+                return;
+            editing.attach(leadTrack, *first);
+            editing.attach(harmonyTrack, *other);
+            editing.saveArchives(archiveFile.getParentDirectory().getParentDirectory());
+            first.reset();
+            other.reset();
+            juce::MessageManager::getInstance()->runDispatchLoopUntil(20);
+            editing.forgetProject();
+        }
+        auto archive = FixtureArchive::read(archiveFile);
+        for (auto& modification : archive.modifications)
+            std::get<2>(modification) = true;
+        archive.write(archiveFile);
+
+        AraTrackEditing editing(formats_, known_, tempo);
+        editing_ = &editing;
+        editing.notify = [this](const juce::String& message) { messages_.add(message); };
+        messages_.clear();
+        auto first = load();
+        auto other = load();
+        if (first == nullptr || other == nullptr)
+            return;
+        const auto saved = [&] {
+            editing.saveArchives(archiveFile.getParentDirectory().getParentDirectory());
+            return FixtureArchive::read(archiveFile);
+        };
+
+        beginTest("A reopened project restores the edits of every track, not only the first bound");
+        editing.attach(leadTrack, *first);
+        expect(saved().edited(lead), "the first track's clip");
+        // A muted track's plugin binds late: its clips are in the one restore all the same.
+        expect(saved().edited(second), "the second track's clip, before its plugin binds");
+        editing.attach(harmonyTrack, *other);
+        expect(saved().edited(second), "and after");
+        // RePitch shows "no audio" for state restored into part of a document.
+        expectEquals(saved().restores, 1, "one restore, of the whole document");
+        expect(messages_.isEmpty(), messages_.joinIntoString("\n"));
+
+        beginTest("A deleted clip brought back by an undo comes back with its edits");
+        const auto restores = saved().restores;
+        const auto info = *clips.getClip(second);
+        clips.deleteClip(second);
+        editing.flush();
+        expect(saved().edited(second), "its modification kept while deleted, for the undo");
+        clips.restoreClip(info);
+        editing.flush();
+        expect(saved().edited(second), "and back with the undo");
+        expect(saved().edited(lead), "the other clip untouched");
+        // A restore updates RePitch's editor, not what it plays: the undo must not need one.
+        expectEquals(saved().restores, restores, "on the plugin's own edits, not a restore");
+
+        beginTest("A clip removed and put back in one go keeps its edits");
+        clips.deleteClip(second);
+        clips.restoreClip(info);
+        editing.flush();
+        expect(saved().edited(second));
+        expect(messages_.isEmpty(), messages_.joinIntoString("\n"));
+
+        first.reset();
+        other.reset();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil(20);
+        editing.forgetProject();
+        editing_ = nullptr;
+        clips.deleteClip(lead);
+        clips.deleteClip(second);
+        tracks.removeDeviceFromTrack(leadTrack, firstDevice);
+        tracks.removeDeviceFromTrack(harmonyTrack, secondDevice);
+        service.knownList()->removeType(plugin_);
+        archiveFile.deleteFile();
+    }
+
     void testFindsTheAraPluginOnATrack() {
         beginTest(
             "A track with an ARA plugin is found, so its clips' stretch and pitch stand down");
@@ -289,6 +468,7 @@ class AraTrackEditingTest final : public juce::UnitTest {
     juce::KnownPluginList known_;
     juce::PluginDescription plugin_;
     magda::ClipId clip_ = magda::INVALID_CLIP_ID;
+    AraTrackEditing* editing_ = nullptr;
     juce::StringArray messages_;
 };
 

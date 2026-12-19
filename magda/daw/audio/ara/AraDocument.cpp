@@ -106,11 +106,15 @@ std::vector<std::string> AraDocument::syncRegions(const std::vector<AraRegionSpe
             dropSource(spec.sourceId);
     }
 
+    // A deleted clip's modification outlives its region, so an undo puts the region back on
+    // the plugin's own edits: a restore from an archive updates RePitch's editor, not its render.
     for (auto it = regions_.begin(); it != regions_.end();) {
         const auto key = (it++)->first;
         if (!wantedEvents.contains(key))
-            dropEvent(key);
+            regions_.erase(key);
     }
+    for (const auto& [key, modification] : modifications_)
+        wantedSources.insert(modification.sourceId);
 
     for (auto it = sources_.begin(); it != sources_.end();) {
         const auto id = (it++)->first;

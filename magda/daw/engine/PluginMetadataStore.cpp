@@ -194,6 +194,20 @@ void PluginMetadataStore::importLegacyFilesOnce() {
 
 void PluginMetadataStore::saveKnownPlugins(const juce::KnownPluginList& plugins) {
     Transaction transaction(db_.get(), sqlite::TransactionMode::Immediate);
+    // An empty list never replaces scanned entries: on 2026-11-30 a running session wiped all
+    // 122 plugins this way and every device failed to load. clearKnownPlugins() is the explicit way.
+    if (plugins.getNumTypes() == 0) {
+        Statement scanned(db_.get(),
+                          "SELECT 1 FROM plugin WHERE description_xml IS NOT NULL LIMIT 1");
+        const auto status = sqlite3_step(scanned.get());
+        if (status == SQLITE_ROW) {
+            juce::Logger::writeToLog(
+                "[PluginMetadata] Refused to save an empty plugin list over scanned plugins");
+            transaction.commit();
+            return;
+        }
+        requireReadComplete(db_.get(), status);
+    }
     sqlite::exec(db_.get(),
                  "CREATE TEMP TABLE IF NOT EXISTS plugin_seen (plugin_key TEXT PRIMARY KEY)");
     sqlite::exec(db_.get(), "DELETE FROM plugin_seen");

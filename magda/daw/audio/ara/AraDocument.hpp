@@ -83,9 +83,10 @@ class AraDocument {
     /**
      * @brief Bring the document to exactly @p regions, in one edit.
      *
-     * Regions, modifications and sources no spec names are removed; a source whose path moved
-     * is recreated with everything on it. Returns a line per spec whose file could not be
-     * opened, which gets no region.
+     * Regions no spec names are removed; their modifications and sources stay, so a clip that
+     * comes back (an undo) plays its edits again. A source whose path moved is recreated with
+     * everything on it. Returns a line per spec whose file could not be opened, which gets no
+     * region.
      */
     std::vector<std::string> syncRegions(const std::vector<AraRegionSpec>& regions);
 

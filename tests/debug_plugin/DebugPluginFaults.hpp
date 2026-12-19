@@ -26,6 +26,7 @@ struct Faults {
     bool silent = false;
     bool throwOnState = false;
     bool crashOnEditor = false;
+    bool parameterFixtures = false;
 
     static Faults parse(const juce::String& spec);
     static Faults fromEnvironment();

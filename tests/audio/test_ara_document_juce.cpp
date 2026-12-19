@@ -181,10 +181,10 @@ class AraDocumentTest final : public juce::UnitTest {
     }
 
     void testSyncFollowsTheModel(ara::AraDocument& document, const juce::File& file) {
-        beginTest("a region whose event is gone is removed with its source");
+        beginTest("a region whose event is gone is removed; its source stays, for an undo");
         document.syncRegions({});
         expectEquals(static_cast<int>(document.regionCount()), 0);
-        expectEquals(static_cast<int>(document.sourceCount()), 0);
+        expectEquals(static_cast<int>(document.sourceCount()), 1);
 
         beginTest("a source that cannot be opened is refused, not placed");
         const auto refused = document.syncRegions(

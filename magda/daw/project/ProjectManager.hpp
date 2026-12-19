@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <atomic>
 #include <memory>
 #include <thread>
 #include <vector>
@@ -18,6 +19,7 @@
 namespace magda {
 
 struct StagedProjectData;
+struct WaveformImportOptions;
 
 /**
  * @brief Listener interface for project lifecycle events
@@ -105,6 +107,8 @@ class ProjectManager {
         bool allowUnavailableDevices = false;
         std::function<bool()> shouldCancel;
         std::function<LoadInspection(const StagedProjectData&)> inspect;
+        /// How a .tracktionedit is read; null reads it with the defaults and no known plug-ins.
+        std::shared_ptr<const WaveformImportOptions> waveform;
     };
 
     enum class ControlledLoadStatus {
@@ -195,6 +199,9 @@ class ProjectManager {
                              bool recoveredFromAutosave,
                              const std::function<void(const ProjectInfo&)>& onBeforeCommit,
                              bool allowInteractiveRecovery = true);
+    void commitStagedImport(StagedProjectData& staged, const juce::File& mediaDirectory,
+                            const std::function<void(const ProjectInfo&)>& onBeforeCommit,
+                            bool allowInteractiveRecovery);
 
     bool interactiveRecoveryAllowedForCurrentOpen() const {
         return interactiveRecoveryAllowedForCurrentOpen_;
@@ -517,6 +524,10 @@ class ProjectManager {
     ~ProjectManager();
 
     void joinBackgroundThread();
+    void joinAutosaveThread();
+    void autosaveInBackground();
+    RecoveryEntry autosaveEntry(const ProjectInfo& info) const;
+    ProjectInfo autosaveInfo() const;
     void startAutoSaveTimer(int intervalMs);
     void autoSaveTick();
     void deleteAutosaveFile();
@@ -547,6 +558,14 @@ class ProjectManager {
     std::vector<ProjectManagerListener*> listeners_;
     juce::String lastError_;
     std::thread loadThread_;
+
+    /// The timer's autosave writes here, off the message thread: serialising a large project
+    /// held the UI ~15 s every interval (measured on a 26 MB project, 2026-12-14).
+    std::thread autosaveThread_;
+    std::atomic<bool> autosaveWriting_{false};
+    /// Bumped whenever the recovery snapshot is dropped (save, close, open), so a background
+    /// write that started before it is not registered after it.
+    std::uint64_t autosaveEpoch_ = 0;
 
     void clearDirty();
     void beginUndoableMutation();

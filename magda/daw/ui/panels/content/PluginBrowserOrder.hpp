@@ -62,8 +62,15 @@ inline juce::String categorySubfolderFor(const PluginBrowserInfo& plugin) {
     const auto folder = categoryFolderFor(plugin);
     if (folder != "Instrument" && folder != "Audio FX")
         return {};
-    const auto subcategory = effectiveSubcategoryForPlugin(plugin);
-    return subcategory == folder ? juce::String() : subcategory;
+    auto parts = juce::StringArray::fromTokens(effectiveSubcategoryForPlugin(plugin), "|", "");
+    parts.trim();
+    parts.removeEmptyStrings();
+    if (!parts.isEmpty() &&
+        (parts[0].equalsIgnoreCase(folder) ||
+         (folder == "Audio FX" && (parts[0].equalsIgnoreCase("Fx") ||
+                                   parts[0].equalsIgnoreCase("Effect")))))
+        parts.remove(0);
+    return parts.joinIntoString(" / ");
 }
 
 /** @brief Orders two names ignoring case, falling back to case so the order is total. */

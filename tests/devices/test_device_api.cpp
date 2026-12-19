@@ -10,6 +10,7 @@
 
 #include "magda/daw/api/device_api_live.hpp"
 #include "magda/daw/api/track_api_live.hpp"
+#include "ScopedPresetEnvironment.hpp"
 #include "magda/daw/core/AppPaths.hpp"
 #include "magda/daw/core/AutomationManager.hpp"
 #include "magda/daw/core/Config.hpp"
@@ -55,6 +56,7 @@ struct PresetDirectoryScope {
         directory.deleteRecursively();
     }
 
+    magda::test::ScopedPresetEnvironment environment;
     std::string previous;
     juce::File directory;
 };

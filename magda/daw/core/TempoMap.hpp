@@ -3,6 +3,9 @@
 
 #pragma once
 
+#include <memory>
+#include <optional>
+
 namespace magda {
 
 /**
@@ -15,6 +18,11 @@ namespace magda {
  */
 class TempoMap {
   public:
+    struct BarPosition {
+        int bar = 0;
+        double beatInBar = 0.0;
+        double signatureBeatLength = 1.0;
+    };
     TempoMap() = default;
     virtual ~TempoMap() = default;
     TempoMap(const TempoMap&) = delete;
@@ -30,6 +38,11 @@ class TempoMap {
 
     /** Instantaneous tempo (BPM) at the given beat position. */
     virtual double bpmAt(double beat) const = 0;
+    virtual std::optional<BarPosition> barPositionAt(double) const { return std::nullopt; }
+    virtual std::optional<double> barStartBeat(int) const { return std::nullopt; }
+
+    /** Acquire a detached copy for a background read. */
+    virtual std::shared_ptr<const TempoMap> snapshot() const { return {}; }
 };
 
 }  // namespace magda

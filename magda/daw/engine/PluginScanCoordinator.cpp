@@ -162,7 +162,8 @@ void PluginScanCoordinator::startScan(juce::AudioPluginFormatManager& formatMana
 void PluginScanCoordinator::startIncrementalScan(juce::AudioPluginFormatManager& formatManager,
                                                  const std::vector<PluginToScan>& plugins,
                                                  const ProgressCallback& progressCallback,
-                                                 const CompletionCallback& completionCallback) {
+                                                 const CompletionCallback& completionCallback,
+                                                 bool serial) {
     if (isScanning_) {
         DBG("[ScanCoordinator] Scan already in progress");
         return;
@@ -205,7 +206,7 @@ void PluginScanCoordinator::startIncrementalScan(juce::AudioPluginFormatManager&
 
     isScanning_ = true;
 
-    int numWorkers = std::min(NUM_WORKERS, static_cast<int>(pluginsToScan_.size()));
+    int numWorkers = std::min(serial ? 1 : NUM_WORKERS, static_cast<int>(pluginsToScan_.size()));
     for (int i = 0; i < numWorkers; ++i) {
         workers_.push_back(std::make_unique<ScanWorker>(
             i, scannerExe, [this](int workerIndex, const ScanWorker::Result& result) {
@@ -253,6 +254,23 @@ std::vector<PluginScanCoordinator::PluginToScan> PluginScanCoordinator::discover
         }
     }
     return result;
+}
+
+std::optional<PluginScanCoordinator::PluginToScan> PluginScanCoordinator::resolveExcludedPlugin(
+    juce::AudioPluginFormatManager& formatManager, const juce::String& path) {
+    const bool absolute = juce::File::isAbsolutePath(path);
+    if (absolute && !juce::File(path).exists())
+        return std::nullopt;
+    for (auto* format : formatManager.getFormats()) {
+        if (format == nullptr)
+            continue;
+        const auto name = format->getName();
+        // VST3 requires a filesystem path. AudioUnit and LV2 can use registry identifiers.
+        if (isScannableFormat(name) && (absolute || name != "VST3") &&
+            format->fileMightContainThisPluginType(path))
+            return PluginToScan{name, path};
+    }
+    return std::nullopt;
 }
 
 void PluginScanCoordinator::discoverPlugins() {
@@ -343,6 +361,11 @@ void PluginScanCoordinator::onWorkerResult(int workerIndex, const ScanWorker::Re
     }
 
     if (result.success) {
+        if (!result.foundPlugins.isEmpty() &&
+            std::erase_if(excludedPlugins_, [&result](const auto& entry) {
+                return entry.path == result.pluginPath;
+            }) > 0)
+            saveExclusions();
         for (const auto& desc : result.foundPlugins)
             foundPlugins_.add(desc);
     } else {
@@ -485,6 +508,13 @@ void PluginScanCoordinator::killOrphanScannerProcesses() {
 // Exclusion management
 const std::vector<ExcludedPlugin>& PluginScanCoordinator::getExcludedPlugins() const {
     return excludedPlugins_;
+}
+
+std::optional<float> PluginScanCoordinator::getProgress() const {
+    if (!isScanning() || pluginsToScan_.empty())
+        return std::nullopt;
+    return juce::jlimit(0.0f, 1.0f, static_cast<float>(completedCount_) /
+                                        static_cast<float>(pluginsToScan_.size()));
 }
 
 void PluginScanCoordinator::clearExclusions() {

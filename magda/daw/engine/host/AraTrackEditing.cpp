@@ -7,10 +7,12 @@
 #include <set>
 #include <tuple>
 
+#include "AraTracks.hpp"
 #include "EngineProject.hpp"
 #include "EngineRuntimeFactory.hpp"
 #include "ara/AraDocument.hpp"
 #include "clip/ClipSnapshotCompiler.hpp"
+#include "core/TrackManager.hpp"
 #include "plugins/engine/EngineExternalDevice.hpp"
 
 namespace magda::daw::engine_host {
@@ -117,6 +119,13 @@ class AraTrackEditing::Binding final : public ExternalDevice::Attachment {
     void editorOpened() override {
         // The editor shows, and the plugin analyses, what the selection names.
         document_->ara->select(extension_, keys());
+        // Again once the window is up: a plugin may drop a selection sent before its view
+        // exists. After a restore RePitch has nothing new to analyse, so it showed "no audio
+        // detected" though it played its edits (2026-12-17).
+        juce::Timer::callAfterDelay(kReselectMs, [alive = std::weak_ptr<int>(alive_), this] {
+            if (alive.lock() != nullptr)
+                document_->ara->select(extension_, keys());
+        });
     }
 
     TrackId track() const {
@@ -171,6 +180,9 @@ class AraTrackEditing::Binding final : public ExternalDevice::Attachment {
     juce::ARAHostModel::PlaybackRendererInterface playback_;
     juce::ARAHostModel::EditorRendererInterface editor_;
     std::set<EventKey> assigned_;
+    static constexpr int kReselectMs = 500;
+    /// Expires with this, for the delayed reselect.
+    std::shared_ptr<int> alive_ = std::make_shared<int>(0);
 };
 
 // ============================================================================
@@ -186,6 +198,7 @@ AraTrackEditing::AraTrackEditing(juce::AudioPluginFormatManager& formats,
 }
 
 AraTrackEditing::~AraTrackEditing() {
+    cancelPendingUpdate();
     stopTimer();
     ProjectManager::getInstance().removeListener(this);
     ClipManager::getInstance().removeListener(this);
@@ -273,9 +286,14 @@ std::shared_ptr<AraTrackEditing::Document> AraTrackEditing::documentFor(
 
 void AraTrackEditing::sync(Document& document) {
     // Every arrangement clip on a track that has this plugin, timed as the engine plays it.
+    // Bound or not: a muted track's instance binds late, and RePitch takes its edits only from
+    // a restore of the whole document, done once, when the first instance binds.
     std::set<TrackId> tracks;
     for (const auto* binding : document.bindings)
         tracks.insert(binding->track());
+    for (const auto& track : TrackManager::getInstance().getTracks())
+        if (araPluginOnTrack(track.id) == document.name)
+            tracks.insert(track.id);
 
     std::vector<engine::ClipLane> lanes;
     for (const auto& clip : ClipManager::getInstance().getArrangementClips()) {
@@ -330,12 +348,15 @@ void AraTrackEditing::sync(Document& document) {
     const std::function<void()> work = [&] {
         if (changed) {
             std::vector<std::string> refused;
-            const auto archive =
-                archiveFile(ProjectManager::getInstance().getMediaDirectory(), document.id);
-            const auto saved =
-                !document.started && archive.existsAsFile() ? readArchive(archive) : std::nullopt;
-            refused =
-                saved ? document.ara->restore(regions, *saved) : document.ara->syncRegions(regions);
+            std::optional<ara::AraArchiveIn> saved;
+            if (!document.started) {
+                const auto archive =
+                    archiveFile(ProjectManager::getInstance().getMediaDirectory(), document.id);
+                if (archive.existsAsFile())
+                    saved = readArchive(archive);
+            }
+            refused = saved ? document.ara->restore(regions, *saved)
+                            : document.ara->syncRegions(regions);
             document.regions = regions;
             document.started = true;
             for (const auto& key : document.ara->takeNewRegions())
@@ -373,6 +394,7 @@ void AraTrackEditing::saveArchives(const juce::File& media) {
 
 void AraTrackEditing::forgetProject() {
     // The devices keep their documents until they go themselves (Binding).
+    cancelPendingUpdate();
     documents_.clear();
     stopTimer();
 }
@@ -384,16 +406,24 @@ void AraTrackEditing::report(const juce::String& message) const {
 }
 
 void AraTrackEditing::clipsChanged() {
-    for (auto& [id, document] : documents_)
-        sync(*document);
+    triggerAsyncUpdate();
 }
 
 void AraTrackEditing::clipPropertyChanged(ClipId) {
+    triggerAsyncUpdate();
+}
+
+void AraTrackEditing::handleAsyncUpdate() {
     for (auto& [id, document] : documents_)
         sync(*document);
 }
 
+void AraTrackEditing::flush() {
+    handleUpdateNowIfNeeded();
+}
+
 void AraTrackEditing::projectSaved(const ProjectInfo&) {
+    flush();
     saveArchives(ProjectManager::getInstance().getMediaDirectory());
 }
 

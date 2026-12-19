@@ -29,15 +29,21 @@ class CollapsibleSectionHeader : public juce::Component {
                              bool startCollapsed = false)
         : text_(text.toUpperCase()), stateKey_(std::move(stateKey)) {
         collapsedStates().try_emplace(stateKey_, startCollapsed);
+        setTitle(text);
+        setWantsKeyboardFocus(true);
     }
 
     void setText(const juce::String& text) {
         text_ = text.toUpperCase();
+        setTitle(text);
         repaint();
     }
 
     void setCaption(const juce::String& caption) {
+        if (caption_ == caption)
+            return;
         caption_ = caption;
+        setDescription(caption);
         repaint();
     }
 
@@ -55,8 +61,13 @@ class CollapsibleSectionHeader : public juce::Component {
 
     /// Fold or unfold from code; onCollapsedChanged is left to the caller.
     void setCollapsed(bool collapsed) {
-        collapsedStates()[stateKey_] = collapsed;
+        auto& current = collapsedStates()[stateKey_];
+        if (current == collapsed)
+            return;
+        current = collapsed;
         repaint();
+        if (auto* handler = getAccessibilityHandler())
+            handler->notifyAccessibilityEvent(juce::AccessibilityEvent::structureChanged);
     }
 
     std::function<void()> onCollapsedChanged;
@@ -64,6 +75,10 @@ class CollapsibleSectionHeader : public juce::Component {
     void paint(juce::Graphics& g) override {
         auto bounds = getLocalBounds();
         const float cy = static_cast<float>(bounds.getCentreY());
+        if (hasKeyboardFocus(false)) {
+            g.setColour(ActiveTheme::getColour(ActiveTheme::ACCENT_PRIMARY));
+            g.drawRoundedRectangle(bounds.toFloat().reduced(1.0f), 3.0f, 1.0f);
+        }
 
         juce::Path caret;
         if (isCollapsed())
@@ -73,19 +88,26 @@ class CollapsibleSectionHeader : public juce::Component {
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
         g.fillPath(caret);
         bounds.removeFromLeft(14);
+        if (accessory_ != nullptr)
+            bounds.removeFromRight(accessoryWidth_ + 8);
+
+        auto title = bounds;
+        const auto captionFont = FontManager::getInstance().getMonoFont(10.0f);
+        auto caption = title.removeFromRight(juce::jmin(
+            bounds.getWidth() / 2, juce::GlyphArrangement::getStringWidthInt(captionFont, caption_)));
+        if (!caption.isEmpty())
+            title.removeFromRight(6);
 
         const auto font =
             FontManager::getInstance().getMonoFont(10.0f).withExtraKerningFactor(0.12f);
         g.setFont(font);
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
-        g.drawText(text_, bounds, juce::Justification::centredLeft, false);
+        g.drawText(text_, title, juce::Justification::centredLeft);
 
-        if (caption_.isNotEmpty()) {
-            if (accessory_ != nullptr)
-                bounds.removeFromRight(accessoryWidth_ + 8);
-            g.setFont(FontManager::getInstance().getMonoFont(10.0f));
+        if (!caption.isEmpty()) {
+            g.setFont(captionFont);
             g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
-            g.drawText(caption_, bounds, juce::Justification::centredRight, false);
+            g.drawText(caption_, caption, juce::Justification::centredRight);
         }
     }
 
@@ -95,16 +117,54 @@ class CollapsibleSectionHeader : public juce::Component {
     }
 
     void mouseUp(const juce::MouseEvent& e) override {
-        if (!getLocalBounds().contains(e.getPosition()))
-            return;
-        auto& collapsed = collapsedStates()[stateKey_];
-        collapsed = !collapsed;
+        if (e.mods.isLeftButtonDown() && getLocalBounds().contains(e.getPosition()))
+            toggleCollapsed();
+    }
+
+    bool keyPressed(const juce::KeyPress& key) override {
+        if (key != juce::KeyPress::returnKey && key != juce::KeyPress::spaceKey)
+            return false;
+        toggleCollapsed();
+        return true;
+    }
+
+    void focusGained(FocusChangeType) override {
         repaint();
+    }
+
+    void focusLost(FocusChangeType) override {
+        repaint();
+    }
+
+  private:
+    class SectionAccessibilityHandler : public juce::AccessibilityHandler {
+      public:
+        explicit SectionAccessibilityHandler(CollapsibleSectionHeader& header)
+            : juce::AccessibilityHandler(
+                  header, juce::AccessibilityRole::button,
+                  juce::AccessibilityActions().addAction(juce::AccessibilityActionType::press,
+                                                         [&header] { header.toggleCollapsed(); })),
+              header_(header) {}
+
+        juce::AccessibleState getCurrentState() const override {
+            const auto state = AccessibilityHandler::getCurrentState().withExpandable();
+            return header_.isCollapsed() ? state.withCollapsed() : state.withExpanded();
+        }
+
+      private:
+        CollapsibleSectionHeader& header_;
+    };
+
+    std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override {
+        return std::make_unique<SectionAccessibilityHandler>(*this);
+    }
+
+    void toggleCollapsed() {
+        setCollapsed(!isCollapsed());
         if (onCollapsedChanged)
             onCollapsedChanged();
     }
 
-  private:
     static std::map<juce::String, bool>& collapsedStates() {
         static std::map<juce::String, bool> states;
         return states;

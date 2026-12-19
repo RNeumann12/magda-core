@@ -41,6 +41,11 @@ class RecoverySession {
         return root_;
     }
     juce::File snapshot() const;
+
+    /// This session's folder; empty until the session is ready.
+    const juce::File& directory() const {
+        return directory_;
+    }
     RecoveryEntry startupCandidate() const;
     RecoveryEntry projectCandidate(const juce::File& project, bool includeOffered = false) const;
     std::vector<RecoveryEntry> entries(bool includeLive = false) const;

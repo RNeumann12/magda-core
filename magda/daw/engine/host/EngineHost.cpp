@@ -236,8 +236,21 @@ class TempoMapView final : public magda::TempoMap {
     double bpmAt(double beat) const override {
         return map_.bpmAt(beat);
     }
+    std::optional<BarPosition> barPositionAt(double beat) const override {
+        const auto position = map_.barsAndBeatsAt(beat);
+        return BarPosition{position.bar, position.beat, 4.0 / position.denominator};
+    }
+    std::optional<double> barStartBeat(int bar) const override {
+        return map_.barStartBeat(bar);
+    }
+    std::shared_ptr<const magda::TempoMap> snapshot() const override {
+        return std::make_shared<TempoMapView>(std::make_shared<const engine::TempoMap>(map_));
+    }
+    explicit TempoMapView(std::shared_ptr<const engine::TempoMap> copy)
+        : owned_(std::move(copy)), map_(*owned_) {}
 
   private:
+    const std::shared_ptr<const engine::TempoMap> owned_;
     const engine::TempoMap& map_;
 };
 
@@ -2624,16 +2637,18 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
     /// else.
     std::uint64_t locateIds_ = 0;
 
+    bool locatePending() const {
+        return request_.locate &&
+               (session_ == nullptr || session_->appliedTransportGeneration() < request_.generation);
+    }
+
     void publishRequest(engine::TransportRequest request) {
         // A snapshot replaces the last rather than queueing behind it, so a locate the callback
         // has not taken yet is carried into the next request. Otherwise play straight after a
         // locate, which is what play-from-here is, starts wherever the cursor already was.
-        const bool locatePending =
-            request_.locate &&
-            (session_ == nullptr || session_->appliedTransportGeneration() < request_.generation);
         if (request.locate) {
             request.locateId = ++locateIds_;
-        } else if (locatePending) {
+        } else if (locatePending()) {
             // Under its own id: the callback may take the original between the check above and
             // this publish, and the clock applies an id once.
             request.locate = true;
@@ -3779,8 +3794,12 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
 
     /** @brief Bake the map again, after anything it is baked from moves. */
     void refreshTempoMap() {
-        map_ = tempoMapFor(laneFollowed_ ? laneChanges_ : std::vector<engine::TempoChange>{},
-                           bpm_ * tempoNudge_, numerator_, denominator_);
+        auto tempos = laneFollowed_ ? laneChanges_ : std::vector<engine::TempoChange>{};
+        if (tempos.empty())
+            tempos.push_back({0.0, bpm_ * tempoNudge_});
+        std::vector<engine::TimeSignatureChange> meters{{0.0, numerator_, denominator_}};
+        meters.insert(meters.end(), meterChanges_.begin(), meterChanges_.end());
+        map_ = engine::TempoMap(std::move(tempos), std::move(meters));
         phaseQuantum_.store(numerator_ * 4.0 / denominator_, std::memory_order_relaxed);
     }
 
@@ -3984,6 +4003,12 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
         auto* external = externalDeviceAt(devicePath);
         return external != nullptr ? external->parameterText(paramIndex, normalised)
                                    : juce::String{};
+    }
+
+    std::optional<float> parseDeviceParameter(const ChainNodePath& devicePath, int paramIndex,
+                                              const juce::String& text) const {
+        auto* external = externalDeviceAt(devicePath);
+        return external != nullptr ? external->parameterValueForText(paramIndex, text) : std::nullopt;
     }
 
     /** @brief The latency the device at @p devicePath declares, or 0. Message thread. */
@@ -4453,6 +4478,7 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
     double tempoNudge_ = 1.0;
     int numerator_ = 4;
     int denominator_ = 4;
+    std::vector<engine::TimeSignatureChange> meterChanges_;
     int countInMode_ = 0;
 
     /// The three above, baked. Cached rather than rebuilt per read: everything
@@ -4739,6 +4765,11 @@ juce::String EngineHost::formatDeviceParameter(const ChainNodePath& devicePath, 
     return impl_->formatDeviceParameter(devicePath, paramIndex, normalised);
 }
 
+std::optional<float> EngineHost::parseDeviceParameter(const ChainNodePath& devicePath, int paramIndex,
+                                                      const juce::String& text) const {
+    return impl_->parseDeviceParameter(devicePath, paramIndex, text);
+}
+
 double EngineHost::deviceLatencySeconds(const ChainNodePath& devicePath) const {
     return impl_->deviceLatencySeconds(devicePath);
 }
@@ -4862,6 +4893,10 @@ double EngineHost::positionSeconds() const {
     return impl_->tempoMap().beatToTime(positionBeats());
 }
 
+double EngineHost::requestedPositionBeats() const {
+    return impl_->locatePending() ? impl_->request_.positionBeat : positionBeats();
+}
+
 void EngineHost::setTempo(double bpm) {
     if (impl_->bpm_ == bpm)
         return;
@@ -4932,6 +4967,25 @@ void EngineHost::setTimeSignature(int numerator, int denominator) {
 void EngineHost::getTimeSignature(int& numerator, int& denominator) const {
     numerator = impl_->numerator_;
     denominator = impl_->denominator_;
+}
+
+void EngineHost::setMeterChanges(const std::vector<ProjectMeterChange>& changes) {
+    const auto equal = [](const auto& a, const auto& b) {
+        return a.startBeat == b.startBeat && a.numerator == b.numerator && a.denominator == b.denominator;
+    };
+    if (std::ranges::equal(impl_->meterChanges_, changes, equal))
+        return;
+    const auto resumeRecording = impl_->arrangementRecording_;
+    impl_->stopRecording();
+    impl_->meterChanges_.clear();
+    impl_->meterChanges_.reserve(changes.size());
+    for (const auto& change : changes)
+        impl_->meterChanges_.push_back({change.startBeat, change.numerator, change.denominator});
+    impl_->refreshTempoMap();
+    impl_->publishTransport();
+    impl_->publishClips();
+    if (resumeRecording)
+        impl_->resumeRecording();
 }
 
 bool EngineHost::realtimeRefused() const {
@@ -5026,6 +5080,9 @@ void EngineHost::unloadDevicesBakedInto(TrackId trackId) {
 
 std::unique_ptr<OfflineRenderSession> EngineHost::createOfflineRenderSession(
     bool resumePlaybackWhenFinished) {
+    // ARA plugins render from their regions: hand them clip changes still waiting.
+    if (impl_->araTracks_ != nullptr)
+        impl_->araTracks_->flush();
     return createEngineOfflineRenderSession(*impl_, resumePlaybackWhenFinished);
 }
 

@@ -1,0 +1,166 @@
+diff --git a/extras/Build/juceaide/CMakeLists.txt b/extras/Build/juceaide/CMakeLists.txt
+index ad94307..5ade5af 100644
+--- a/extras/Build/juceaide/CMakeLists.txt
++++ b/extras/Build/juceaide/CMakeLists.txt
+@@ -44,6 +44,7 @@ if(JUCE_BUILD_HELPER_TOOLS)
+ 
+     target_compile_definitions(juceaide PRIVATE
+         JUCE_DISABLE_JUCE_VERSION_PRINTING=1
++        JUCE_MAGDA_BUILD_HELPER_SOFTWARE_IMAGES=1
+         JUCE_USE_CURL=0
+         # This is a temporary workaround to allow builds to complete on Xcode 15.
+         # Add -Wl,-ld_classic to the OTHER_LDFLAGS build setting if you need to
+diff --git a/modules/juce_audio_processors_headless/format_types/juce_VST3PluginFormatImpl.h b/modules/juce_audio_processors_headless/format_types/juce_VST3PluginFormatImpl.h
+index 8b20d5d..810a9b5 100644
+--- a/modules/juce_audio_processors_headless/format_types/juce_VST3PluginFormatImpl.h
++++ b/modules/juce_audio_processors_headless/format_types/juce_VST3PluginFormatImpl.h
+@@ -1257,7 +1257,14 @@ public:
+         if (iter != bundles.end())
+             return *iter;
+ 
+-        return new RefCountedDllHandle { f };
++        Ptr created = new RefCountedDllHandle { f };
++       #if JUCE_WINDOWS
++        // MAGDA: a module stays loaded once used. Unloading runs the plug-in's own static
++        // destructors, and some (LANDR Synth X) crash there when they had a window or
++        // registered COM/clipboard state, taking the host down long after the plug-in was removed.
++        keptLoaded().push_back (created);
++       #endif
++        return created;
+     }
+ 
+ private:
+@@ -1297,6 +1304,13 @@ private:
+         return bundles;
+     }
+ 
++    // Never destroyed, so its modules are released only by the process ending.
++    static std::vector<Ptr>& keptLoaded()
++    {
++        static auto* modules = new std::vector<Ptr>();
++        return *modules;
++    }
++
+     DLLHandle handle;
+ };
+ 
+diff --git a/modules/juce_core/memory/juce_MemoryBlock.cpp b/modules/juce_core/memory/juce_MemoryBlock.cpp
+index c42a816..86fbaec 100644
+--- a/modules/juce_core/memory/juce_MemoryBlock.cpp
++++ b/modules/juce_core/memory/juce_MemoryBlock.cpp
+@@ -390,7 +390,22 @@ String MemoryBlock::toBase64Encoding() const
+     d += initialLen;
+     d.write ('.');
+ 
+-    for (size_t i = 0; i < numChars; ++i)
++    // MAGDA: three bytes make four characters, LSB first as getBitRange() reads them; the
++    // per-character getBitRange() took ~0.3 s per 100 MB plugin state (2026-12-14).
++    const auto* bytes = reinterpret_cast<const uint8*> (data.get());
++    const auto wholeGroups = size / 3;
++    size_t i = 0;
++
++    for (size_t g = 0; g < wholeGroups; ++g, i += 4)
++    {
++        const auto v = (uint32) bytes[g * 3] | ((uint32) bytes[g * 3 + 1] << 8) | ((uint32) bytes[g * 3 + 2] << 16);
++        d.write ((juce_wchar) (uint8) base64EncodingTable[v & 63]);
++        d.write ((juce_wchar) (uint8) base64EncodingTable[(v >> 6) & 63]);
++        d.write ((juce_wchar) (uint8) base64EncodingTable[(v >> 12) & 63]);
++        d.write ((juce_wchar) (uint8) base64EncodingTable[(v >> 18) & 63]);
++    }
++
++    for (; i < numChars; ++i)
+         d.write ((juce_wchar) (uint8) base64EncodingTable[getBitRange (i * 6, 6)]);
+ 
+     d.writeNull();
+diff --git a/modules/juce_core/streams/juce_MemoryOutputStream.cpp b/modules/juce_core/streams/juce_MemoryOutputStream.cpp
+index fdd7ef4..ba36906 100644
+--- a/modules/juce_core/streams/juce_MemoryOutputStream.cpp
++++ b/modules/juce_core/streams/juce_MemoryOutputStream.cpp
+@@ -93,7 +93,8 @@ char* MemoryOutputStream::prepareToWrite (size_t numBytes)
+     if (blockToUse != nullptr)
+     {
+         if (storageNeeded >= blockToUse->getSize())
+-            blockToUse->ensureSize ((storageNeeded + jmin (storageNeeded / 2, (size_t) (1024 * 1024)) + 32) & ~(size_t) 31);
++            // MAGDA: geometric growth; a +1 MB cap made writing ~100 MB quadratic (2026-12-14).
++            blockToUse->ensureSize ((storageNeeded + storageNeeded / 2 + 32) & ~(size_t) 31);
+ 
+         data = static_cast<char*> (blockToUse->getData());
+     }
+diff --git a/modules/juce_core/xml/juce_XmlElement.cpp b/modules/juce_core/xml/juce_XmlElement.cpp
+index 6107dac..b0a4252 100644
+--- a/modules/juce_core/xml/juce_XmlElement.cpp
++++ b/modules/juce_core/xml/juce_XmlElement.cpp
+@@ -219,18 +219,32 @@ namespace XmlOutputFunctions
+     {
+         auto t = text.getCharPointer();
+ 
++        // MAGDA: legal characters are single-byte ASCII, so runs of them are written in one call
++        // rather than a byte per call (a 99 MB plugin state took ~3 s, 2026-12-14).
++        auto runStart = t.getAddress();
++
+         for (;;)
+         {
++            auto* const before = t.getAddress();
+             auto character = (uint32) t.getAndAdvance();
+ 
+-            if (character == 0)
+-                break;
++            if (character != 0 && LegalCharLookupTable::isLegal (character))
++                continue;
+ 
+-            if (LegalCharLookupTable::isLegal (character))
++            if (before > runStart)
+             {
+-                outputStream << (char) character;
++                if constexpr (sizeof (*before) == 1)
++                    outputStream.write (runStart, (size_t) (before - runStart));
++                else
++                    for (auto p = String::CharPointerType (runStart); p.getAddress() < before;)
++                        outputStream << (char) p.getAndAdvance();
+             }
+-            else
++
++            runStart = t.getAddress();
++
++            if (character == 0)
++                break;
++
+             {
+                 switch (character)
+                 {
+diff --git a/modules/juce_graphics/fonts/juce_Typeface.cpp b/modules/juce_graphics/fonts/juce_Typeface.cpp
+index 3ae5f6e..5bb6857 100644
+--- a/modules/juce_graphics/fonts/juce_Typeface.cpp
++++ b/modules/juce_graphics/fonts/juce_Typeface.cpp
+@@ -1159,7 +1159,10 @@ auto Typeface::createSystemTypefaceFor (Span<const std::byte> data) -> Ptr
+                             instanceName,
+                             weak = std::weak_ptr<CachedTypefaces> (cache)]() -> Typeface::Ptr
+             {
+-                const auto cloned = x->cloneWithVariableSettings (x->getNamedInstanceConfiguration (instanceName));
++                // MAGDA: a face with no variable settings is used as is. Cloning it loaded a new
++                // FreeType face on every lookup, and asserted on fonts without axes (#3387).
++                const auto settings = x->getNamedInstanceConfiguration (instanceName);
++                const auto cloned = settings.empty() ? x : x->cloneWithVariableSettings (settings);
+ 
+                 if (auto strong = weak.lock())
+                     return new CachingWrapper (cloned, strong);
+diff --git a/modules/juce_graphics/native/juce_Direct2DImage_windows.cpp b/modules/juce_graphics/native/juce_Direct2DImage_windows.cpp
+index 54c557c..313b91b 100644
+--- a/modules/juce_graphics/native/juce_Direct2DImage_windows.cpp
++++ b/modules/juce_graphics/native/juce_Direct2DImage_windows.cpp
+@@ -1050,6 +1050,7 @@ extern bool juce_isRunningInWine();
+ //==============================================================================
+ ImagePixelData::Ptr NativeImageType::create (Image::PixelFormat format, int width, int height, bool clearImage) const
+ {
++   #if ! defined (JUCE_MAGDA_BUILD_HELPER_SOFTWARE_IMAGES)
+     if (! juce_isRunningInWine())
+     {
+         SharedResourcePointer<DirectX> directX;
+@@ -1061,6 +1062,7 @@ ImagePixelData::Ptr NativeImageType::create (Image::PixelFormat format, int widt
+         if (directX->adapters.getFactory() != nullptr)
+             return new Direct2DPixelData (format, width, height, clearImage);
+     }
++   #endif
+ 
+     return new SoftwarePixelData { format, width, height, clearImage };
+ }

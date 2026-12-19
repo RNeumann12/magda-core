@@ -2991,6 +2991,24 @@ TEST_CASE("The asynchronous entry point resolves once and completes an installed
     CHECK(rawFormat->requested.createIdentifierString() == installed.createIdentifierString());
 }
 
+TEST_CASE("External effects advertise their auxiliary input after loading",
+          "[engine][external][sidechain]") {
+    for (const int width : {0, 1, 2}) {
+        CAPTURE(width);
+        auto model = externalDeviceSaving(1.0f, 0.25f);
+        model.sidechainPort = magda::monoAudioSidechain;
+        adapter::PluginAssignments assignments;
+        const auto requested = requestFor(assignments, model);
+        const auto result = adapter::completeExternalPluginLoad(
+            std::make_unique<StubPlugin>(2, 2, width), {}, requested,
+            [&](magda::engine::DeviceKey) { return &model; });
+        REQUIRE(result.resolvedDevice.has_value());
+        const auto& port = result.resolvedDevice->sidechainPort;
+        CHECK(port.takesAudio() == (width != 0));
+        CHECK(port.channels == width);
+    }
+}
+
 TEST_CASE("A load that finishes late restores from the model as it is now", "[engine][external]") {
     // A plugin takes seconds to load and a project does not stop while it does.
     // If the user turns a knob or applies a preset in the meantime, completing

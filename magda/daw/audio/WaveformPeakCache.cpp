@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <limits>
 
+#include "../core/AppPaths.hpp"
+
 namespace magda {
 
 namespace {
@@ -106,9 +108,7 @@ WaveformPeakCache::MinMax WaveformPeakCache::getMinMaxForRange(int channel,
 }
 
 juce::File WaveformPeakCache::getCacheRoot() {
-    auto root = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
-                    .getChildFile("magda")
-                    .getChildFile("peaks");
+    auto root = paths::dataDir().getChildFile("peaks");
     if (!root.isDirectory())
         root.createDirectory();
     return root;

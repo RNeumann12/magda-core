@@ -7,6 +7,7 @@
 
 namespace magda {
 class MagdaApi;
+struct WaveformImportOptions;
 
 namespace remote {
 /// The operations a `batch.apply` step may name (#3377).
@@ -36,6 +37,45 @@ HandlerResult batchApply(MagdaApi&, const juce::var&, const RequestContext&);
 
 // System
 HandlerResult systemDescribe(MagdaApi&, const juce::var&, const RequestContext&);
+
+// Musical listening (remote_listening_handlers.cpp).
+HandlerResult audioPitch(MagdaApi&, const juce::var&, const RequestContext&);
+HandlerResult audioTempo(MagdaApi&, const juce::var&, const RequestContext&);
+HandlerResult audioKey(MagdaApi&, const juce::var&, const RequestContext&);
+
+// AI eyes and ears (remote_ai_handlers.cpp).
+HandlerResult aiOverview(MagdaApi&, const juce::var&, const RequestContext&);
+HandlerResult projectPreviewWaveform(MagdaApi&, const juce::var&, const RequestContext&);
+/// The `waveformMuted` choice of @p input, matched against every installed plug-in.
+WaveformImportOptions waveformImportOptions(MagdaApi&, const juce::var& input);
+HandlerResult clipsEditingState(MagdaApi&, const juce::var&, const RequestContext&);
+HandlerResult clipsReplaceWarp(MagdaApi&, const juce::var&, const RequestContext&);
+HandlerResult clipsSetTake(MagdaApi&, const juce::var&, const RequestContext&);
+HandlerResult clipsSetComp(MagdaApi&, const juce::var&, const RequestContext&);
+HandlerResult markersList(MagdaApi&, const juce::var&, const RequestContext&);
+HandlerResult markersAdd(MagdaApi&, const juce::var&, const RequestContext&);
+HandlerResult markersUpdate(MagdaApi&, const juce::var&, const RequestContext&);
+HandlerResult markersRemove(MagdaApi&, const juce::var&, const RequestContext&);
+HandlerResult devicesProbeParameter(MagdaApi&, const juce::var&, const RequestContext&);
+HandlerResult devicesSetParameterText(MagdaApi&, const juce::var&, const RequestContext&);
+HandlerResult audioAnalyze(MagdaApi&, const juce::var&, const RequestContext&);
+HandlerResult audioWaveform(MagdaApi&, const juce::var&, const RequestContext&);
+HandlerResult audioSpectrogram(MagdaApi&, const juce::var&, const RequestContext&);
+HandlerResult audioTransients(MagdaApi&, const juce::var&, const RequestContext&);
+HandlerResult audioCompare(MagdaApi&, const juce::var&, const RequestContext&);
+std::function<HandlerResult()> prepareAudioWork(MagdaApi&, const juce::String&, const juce::var&,
+                                               const RequestContext&);
+HandlerResult mixAnalyze(MagdaApi&, const juce::var&, const RequestContext&);
+HandlerResult timelineImage(MagdaApi&, const juce::var&, const RequestContext&);
+HandlerResult uiScreenshot(MagdaApi&, const juce::var&, const RequestContext&);
+HandlerResult pluginsScanStatus(MagdaApi&, const juce::var&, const RequestContext&);
+HandlerResult pluginsSetSearchPaths(MagdaApi&, const juce::var&, const RequestContext&);
+HandlerResult pluginsScan(MagdaApi&, const juce::var&, const RequestContext&);
+HandlerResult editHistory(MagdaApi&, const juce::var&, const RequestContext&);
+HandlerResult editUndo(MagdaApi&, const juce::var&, const RequestContext&);
+HandlerResult editRedo(MagdaApi&, const juce::var&, const RequestContext&);
+HandlerResult audioDeviceGet(MagdaApi&, const juce::var&, const RequestContext&);
+HandlerResult audioDeviceSet(MagdaApi&, const juce::var&, const RequestContext&);
 HandlerResult engineHealth(MagdaApi&, const juce::var&, const RequestContext&);
 HandlerResult metersRead(MagdaApi&, const juce::var&, const RequestContext&);
 

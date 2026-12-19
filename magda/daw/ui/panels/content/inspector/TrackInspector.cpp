@@ -372,7 +372,9 @@ TrackInspector::TrackInspector() {
 
     // Section headers fold their section, like the clip inspector's
     for (auto* header : {&routingHeader_, &sendsHeader_, &fxHeader_, &clipsHeader_}) {
-        header->onCollapsedChanged = [this]() {
+        header->onCollapsedChanged = [this, header]() {
+            if (header == &fxHeader_)
+                updateLatency();
             showTrackControls(controlsShown_);
             repaint();
         };
@@ -382,6 +384,14 @@ TrackInspector::TrackInspector() {
     sendsHeader_.setText(tr("inspector.sends"));
     fxHeader_.setText(tr("inspector.fx"));
     clipsHeader_.setText(tr("inspector.clips"));
+    signalGroup_.setText(tr("inspector.group.signal"), juce::dontSendNotification);
+    devicesGroup_.setText(tr("inspector.group.devices"), juce::dontSendNotification);
+    contentGroup_.setText(tr("inspector.group.content"), juce::dontSendNotification);
+    for (auto* group : {&signalGroup_, &devicesGroup_, &contentGroup_}) {
+        group->setFont(FontManager::getInstance().getUIFont(12.0f).boldened());
+        group->setBorderSize({});
+        addChildComponent(*group);
+    }
 
     // Input type selector (hidden, kept for internal state)
     inputTypeSelector_ = std::make_unique<magda::InputTypeSelector>();
@@ -589,7 +599,8 @@ void TrackInspector::applyThemeColours() {
     for (auto* label : {&trackNameLabel_, &noSendsLabel_, &automatedSectionLabel_, &noFxLabel_})
         label->setColour(juce::Label::textColourId, secondary);
 
-    for (auto* label : {&automatedParamsLabel_, &clipCountLabel_})
+    for (auto* label :
+         {&automatedParamsLabel_, &clipCountLabel_, &signalGroup_, &devicesGroup_, &contentGroup_})
         label->setColour(juce::Label::textColourId, primary);
 
     trackNameValue_.setColour(juce::Label::textColourId, primary);
@@ -680,6 +691,7 @@ void TrackInspector::hardwareChannelsChanged() {
 }
 
 TrackInspector::~TrackInspector() {
+    magda::ClipManager::getInstance().removeListener(this);
     for (auto* label : {&trackNameLabel_, &trackNameValue_, &noSendsLabel_, &clipCountLabel_,
                         &automatedSectionLabel_, &automatedParamsLabel_, &noFxLabel_}) {
         clearLocalizedLabelPainter(*label);
@@ -716,6 +728,7 @@ void TrackInspector::timerCallback() {
 }
 
 void TrackInspector::onActivated() {
+    magda::ClipManager::getInstance().addListener(this);
     magda::TrackManager::getInstance().addListener(this);
     magda::AutomationManager::getInstance().addListener(this);
     populateRoutingSelectors();
@@ -725,6 +738,7 @@ void TrackInspector::onActivated() {
 }
 
 void TrackInspector::onDeactivated() {
+    magda::ClipManager::getInstance().removeListener(this);
     stopTimer();
     magda::AutomationManager::getInstance().removeListener(this);
     magda::TrackManager::getInstance().removeListener(this);
@@ -857,13 +871,17 @@ int TrackInspector::layoutSections(int fxListHeight, int height) {
     // Routing section — column labels above, then the input/output rows. Row
     // composition comes from the policy; the shared routing-row layout splits
     // the width between whichever dropdowns exist.
-    // A folded section keeps its header and a tighter separator.
+    // Whitespace separates controls within a group.
     const auto endSection = [&](bool open) {
-        const int pad = open ? separatorPadding : 2;
-        bounds.removeFromTop(pad);
-        sectionSeparatorYs_.push_back(bounds.getY());
-        bounds.removeFromTop(pad);
+        bounds.removeFromTop(open ? separatorPadding : 2);
     };
+    const auto placeGroup = [&](juce::Label& group) {
+        if (group.isVisible()) {
+            bounds.removeFromTop(6);
+            group.setBounds(bounds.removeFromTop(19));
+        }
+    };
+    placeGroup(signalGroup_);
     if (routingHeader_.isVisible())
         routingHeader_.setBounds(bounds.removeFromTop(CollapsibleSectionHeader::kHeight));
 
@@ -901,25 +919,15 @@ int TrackInspector::layoutSections(int fxListHeight, int height) {
     if (routingHeader_.isVisible())
         endSection(!routingHeader_.isCollapsed());
 
-    if (fxHeader_.isVisible()) {
-        fxHeader_.setBounds(bounds.removeFromTop(CollapsibleSectionHeader::kHeight));
-        const bool open = !fxHeader_.isCollapsed();
-        if (open && fxList_.isEmpty()) {
-            noFxLabel_.setBounds(bounds.removeFromTop(16));
-        } else if (open) {
-            fxViewport_.setBounds(bounds.removeFromTop(fxListHeight));
-            const bool scrolls = fxListHeight < fxList_.preferredHeight();
-            fxList_.setSize(fxViewport_.getWidth() -
-                                (scrolls ? fxViewport_.getScrollBarThickness() + 2 : 0),
-                            fxList_.preferredHeight());
-        }
-        endSection(open);
-    }
-
     // Send/Receive section — only lay out if visible
     if (sendsHeader_.isVisible()) {
         sendsHeader_.setBounds(bounds.removeFromTop(CollapsibleSectionHeader::kHeight));
         const bool open = !sendsHeader_.isCollapsed();
+        const auto count = static_cast<int>(sendDestLabels_.size());
+        sendsHeader_.setCaption(open ? juce::String{}
+                                    : tr(count == 1 ? "inspector.send_count.one"
+                                                    : "inspector.send_count.other")
+                                          .replace("{0}", juce::String(count)));
 
         if (open && sendDestLabels_.empty()) {
             noSendsLabel_.setBounds(bounds.removeFromTop(16));
@@ -968,14 +976,32 @@ int TrackInspector::layoutSections(int fxListHeight, int height) {
         endSection(open);
     }
 
+    placeGroup(devicesGroup_);
+    if (fxHeader_.isVisible()) {
+        fxHeader_.setBounds(bounds.removeFromTop(CollapsibleSectionHeader::kHeight));
+        const bool open = !fxHeader_.isCollapsed();
+        if (open && fxList_.isEmpty()) {
+            noFxLabel_.setBounds(bounds.removeFromTop(16));
+        } else if (open) {
+            fxViewport_.setBounds(bounds.removeFromTop(fxListHeight));
+            const bool scrolls = fxListHeight < fxList_.preferredHeight();
+            fxList_.setSize(fxViewport_.getWidth() -
+                                (scrolls ? fxViewport_.getScrollBarThickness() + 2 : 0),
+                            fxList_.preferredHeight());
+        }
+        endSection(open);
+    }
+
     if (modulation_.isVisible()) {
         modulation_.setBounds(bounds.removeFromTop(modulation_.getPreferredHeight()));
         endSection(true);
     }
 
-    // Clips section — only lay out if visible
+    placeGroup(contentGroup_);
     if (clipsHeader_.isVisible()) {
         clipsHeader_.setBounds(bounds.removeFromTop(CollapsibleSectionHeader::kHeight));
+        clipsHeader_.setCaption(clipsHeader_.isCollapsed() ? clipCountLabel_.getText()
+                                                           : juce::String{});
         if (!clipsHeader_.isCollapsed())
             clipCountLabel_.setBounds(bounds.removeFromTop(20));
     }
@@ -1353,13 +1379,7 @@ void TrackInspector::updateFromSelectedTrack() {
         gainLabel_->setValue(gainDb, juce::dontSendNotification);
         panLabel_->setValue(track->pan, juce::dontSendNotification);
 
-        // Update clip count
-        auto clips = magda::ClipManager::getInstance().getClipsOnTrack(selectedTrackId_);
-        int clipCount = static_cast<int>(clips.size());
-        juce::String clipText =
-            tr(clipCount == 1 ? "inspector.clip_count.one" : "inspector.clip_count.other")
-                .replace("{0}", juce::String(clipCount));
-        clipCountLabel_.setText(clipText, juce::dontSendNotification);
+        clipsChanged();
 
         syncFxList();
         updateLatency();
@@ -1662,6 +1682,9 @@ void TrackInspector::showTrackControls(bool show) {
     noFxLabel_.setVisible(fxOpen && fxList_.isEmpty());
     fxViewport_.setVisible(fxOpen && !fxList_.isEmpty());
     modulation_.setVisible(singleTrack && modulation_.hasContent());
+    signalGroup_.setVisible(routingHeader_.isVisible() || sendsHeader_.isVisible());
+    devicesGroup_.setVisible(fxHeader_.isVisible() || modulation_.isVisible());
+    contentGroup_.setVisible(clipsHeader_.isVisible());
     if (!show || isMultiTrackMode_ || isSeparator) {
         automatedSectionLabel_.setVisible(false);
         automatedParamsLabel_.setVisible(false);
@@ -1682,12 +1705,28 @@ void TrackInspector::syncFxList() {
         fxList_.sync(*track, audioEngine_);
 }
 
+void TrackInspector::clipsChanged() {
+    if (isMultiTrackMode_ || selectedTrackId_ == magda::INVALID_TRACK_ID)
+        return;
+    const auto count = static_cast<int>(
+        magda::ClipManager::getInstance().getClipsOnTrack(selectedTrackId_).size());
+    const auto text = tr(count == 1 ? "inspector.clip_count.one" : "inspector.clip_count.other")
+                          .replace("{0}", juce::String(count));
+    clipCountLabel_.setText(text, juce::dontSendNotification);
+    if (clipsHeader_.isCollapsed())
+        clipsHeader_.setCaption(text);
+}
+
 void TrackInspector::updateLatency() {
-    const double latency =
-        magda::TrackManager::getInstance().getTrackLatencySeconds(selectedTrackId_);
-    fxHeader_.setCaption(tr("inspector.latency") + " " +
-                         (latency > 0.0 ? juce::String(latency * 1000.0, 1) : juce::String("0")) +
-                         magda::technicalTextSuffix(magda::TechnicalTextToken::Milliseconds));
+    auto& tracks = magda::TrackManager::getInstance();
+    const auto count = static_cast<int>(tracks.getChainElements(selectedTrackId_).size());
+    const auto devices = tr(count == 1 ? "inspector.fx_count.one" : "inspector.fx_count.other")
+                             .replace("{0}", juce::String(count));
+    const auto ms = tracks.getTrackLatencySeconds(selectedTrackId_) * 1000.0;
+    const auto latency = (ms > 0.0 ? juce::String(ms, 1) : juce::String("0")) +
+                         magda::technicalTextSuffix(magda::TechnicalTextToken::Milliseconds);
+    fxHeader_.setCaption(fxHeader_.isCollapsed() ? devices + " / " + latency
+                                                : tr("inspector.latency") + " " + latency);
 }
 
 void TrackInspector::updateAddSendEnabled() {

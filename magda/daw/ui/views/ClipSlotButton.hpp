@@ -30,6 +30,12 @@ inline void fillSquare(juce::Graphics& g, juce::Point<float> centre, float size)
     g.fillRect(juce::Rectangle<float>(size, size).withCentre(centre));
 }
 
+inline void drawQueued(juce::Graphics& g, juce::Point<float> centre) {
+    g.drawEllipse(juce::Rectangle<float>(10.0f, 10.0f).withCentre(centre), 1.2f);
+    g.drawLine(centre.x, centre.y - 2.8f, centre.x, centre.y, 1.0f);
+    g.drawLine(centre.x, centre.y, centre.x + 2.2f, centre.y + 1.4f, 1.0f);
+}
+
 /** @brief Mono caps with the v1 label tracking. */
 inline juce::Font labelFont(float size) {
     return FontManager::getInstance().getMonoFont(size).withExtraKerningFactor(0.12f);
@@ -281,7 +287,12 @@ class ClipSlotButton : public juce::TextButton {
             else if (clipHasLaunchIntent)
                 glyph = green.withAlpha(0.45f);
             g.setColour(glyph);
-            fillTriangle(g, kGlyphX, centreY, 10.0f);
+            if (stopping)
+                fillSquare(g, glyphCentre, 8.0f);
+            else if (clipIsQueued)
+                drawQueued(g, glyphCentre);
+            else
+                fillTriangle(g, kGlyphX, centreY, 10.0f);
 
             g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY));
             g.setFont(FontManager::getInstance().getUIFontMedium(12.0f));
@@ -305,12 +316,14 @@ class ClipSlotButton : public juce::TextButton {
             g.setFont(FontManager::getInstance().getUIFontMedium(12.0f));
             g.drawText("Recording", nameArea.toNearestInt(), juce::Justification::centredLeft,
                        true);
+        } else if (slotRecordArmed) {
+            g.setColour(red.withAlpha(blinkOn ? 1.0f : 0.55f));
+            drawQueued(g, glyphCentre);
+            g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY));
+            g.setFont(FontManager::getInstance().getUIFont(11.0f));
+            g.drawText("Record queued", nameArea, juce::Justification::centredLeft);
         } else if (trackIsRecordArmed) {
-            // A queued recording lights the ring and blinks it on the beat.
-            const auto ring = slotRecordArmed
-                                  ? red.withAlpha(blinkOn ? 1.0f : 0.35f)
-                                  : ActiveTheme::getColour(ActiveTheme::SESSION_ARM_RING);
-            g.setColour(ring);
+            g.setColour(ActiveTheme::getColour(ActiveTheme::SESSION_ARM_RING));
             g.drawEllipse(juce::Rectangle<float>(10.0f, 10.0f).withCentre(glyphCentre), 1.2f);
         } else if (shouldDrawButtonAsHighlighted) {
             g.setColour(ActiveTheme::getColour(ActiveTheme::SESSION_SLOT_GLYPH));
@@ -605,7 +618,8 @@ class TrackHeaderButton : public juce::TextButton {
 class SessionStopButton : public juce::Button {
   public:
     explicit SessionStopButton(juce::String label = {})
-        : juce::Button("Stop"), label_(std::move(label)) {
+        : juce::Button(label.isEmpty() ? "Stop track clip" : "Stop all clips"),
+          label_(std::move(label)) {
         setTooltip(label_.isEmpty() ? "Stop the track's clip" : "Stop all clips");
     }
 
@@ -629,20 +643,21 @@ class SessionStopButton : public juce::Button {
                                                         : ActiveTheme::SESSION_STOP_IDLE)
                                 .withAlpha(stopIsQueued && !blinkOn ? 0.25f : 1.0f);
         constexpr float kSquare = 9.0f;
-        if (label_.isEmpty()) {
+        const auto font = labelFont(9.5f);
+        const auto text = label_.isEmpty() ? juce::String("Stop") : label_;
+        const float textWidth = juce::GlyphArrangement::getStringWidth(font, text);
+        if (bounds.getWidth() < kSquare + 8.0f + textWidth + 8.0f) {
             g.setColour(square);
             fillSquare(g, bounds.getCentre(), kSquare);
             return;
         }
-
-        const auto font = labelFont(9.5f);
-        const float textWidth = juce::GlyphArrangement::getStringWidth(font, label_);
         const float left = bounds.getCentreX() - (kSquare + 8.0f + textWidth) * 0.5f;
         g.setColour(square);
         fillSquare(g, {left + kSquare * 0.5f, bounds.getCentreY()}, kSquare);
-        g.setColour(ActiveTheme::getColour(ActiveTheme::SESSION_STOP_IDLE));
+        g.setColour(label_.isEmpty() ? square
+                                     : ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY));
         g.setFont(font);
-        g.drawText(label_,
+        g.drawText(text,
                    juce::Rectangle<float>(left + kSquare + 8.0f, bounds.getY(), textWidth + 2.0f,
                                           bounds.getHeight()),
                    juce::Justification::centredLeft, false);

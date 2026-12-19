@@ -279,6 +279,7 @@ class McpEndpoint {
         /// Scopes the idempotency key so two clients cannot collide in it. Empty
         /// disables caching for this call — see `requestContext`.
         juce::String idempotencyScope;
+        std::stop_token cancellation;
     };
 
     using Completion = std::function<void(McpReply)>;

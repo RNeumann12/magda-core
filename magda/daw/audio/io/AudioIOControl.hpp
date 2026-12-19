@@ -29,6 +29,7 @@ class AudioIOControl : public HardwareChannels {
   public:
     /** @brief What is chosen, including an interface chosen with no channels on it. */
     virtual AudioIOSettings chosen() const = 0;
+    virtual AudioIOSettings openSettings() const { return {}; }
 
     /** @brief Open exactly @p settings and keep them as the choice; returns the open error. */
     virtual juce::String apply(const AudioIOSettings& settings) = 0;
@@ -124,6 +125,8 @@ class AudioIOControl : public HardwareChannels {
         bool deviceOpen = false;
         double sampleRate = 0.0;
         int bufferSize = 0;
+        int inputLatencySamples = 0;
+        int outputLatencySamples = 0;
         /// The callback and the render-ahead thread together, as a share of real time.
         double cpuUsage = 0.0;
         CallbackLoad::Window cpuWindow;
