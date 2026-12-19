@@ -1043,15 +1043,16 @@ class BounceInPlaceCommand : public UndoableCommand {
 };
 
 /**
- * @brief Command for bouncing a clip to a new audio track (full signal chain)
+ * @brief Command for bouncing clips to new audio tracks (full signal chain)
  *
- * Renders the clip through all plugins (synth + FX) and places the resulting
- * audio clip on a new Audio track inserted after the source track.
- * The original clip remains untouched.
+ * One render and one new track per source track, holding that track's given
+ * clips over their combined range (or @p range when valid), inserted after the
+ * source track. The original clips remain untouched.
  */
 class BounceToNewTrackCommand : public UndoableCommand {
   public:
-    BounceToNewTrackCommand(ClipId clipId, AudioEngine* engine, BounceRange range = {});
+    BounceToNewTrackCommand(std::vector<ClipId> clipIds, AudioEngine* engine,
+                            BounceRange range = {});
 
     juce::String getDescription() const override {
         return "Bounce To New Track";
@@ -1061,29 +1062,37 @@ class BounceToNewTrackCommand : public UndoableCommand {
     void undo() override;
     std::optional<EditForm> editForm() const override;
     bool didMutate() const override {
-        return made_.has_value();
+        return !made_.empty();
     }
 
     bool wasSuccessful() const {
         return success_;
     }
 
+    /// The first new clip, or INVALID_CLIP_ID.
     ClipId getNewClipId() const {
-        return newClipId_;
+        return bounces_.empty() ? INVALID_CLIP_ID : bounces_.front().clipId;
     }
 
   private:
-    ClipId clipId_;
+    struct Bounce {
+        TrackId trackId = INVALID_TRACK_ID;
+        ClipId clipId = INVALID_CLIP_ID;
+        juce::File renderedFile;
+    };
+
+    /// False when the bounce failed or was cancelled, which stops the rest.
+    bool bounceTrack(TrackId sourceTrackId, const std::vector<ClipInfo>& clips);
+
+    std::vector<ClipId> clipIds_;
     AudioEngine* engine_;
     BounceRange range_;
-    ClipId newClipId_ = INVALID_CLIP_ID;
-    TrackId newTrackId_ = INVALID_TRACK_ID;
-    juce::File renderedFile_;
+    std::vector<Bounce> bounces_;
     bool success_ = false;
     juce::String errorMessage_;
     void render();
-    /// The track the bounce made, with its clip, which redo puts back.
-    std::optional<TrackRestore> made_;
+    /// The tracks the bounce made, with their clips, which redo puts back.
+    std::vector<TrackRestore> made_;
 
   public:
     // Non-empty when the bounce failed for a reason worth showing the user

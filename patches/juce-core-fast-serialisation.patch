@@ -1,0 +1,84 @@
+diff --git a/modules/juce_core/memory/juce_MemoryBlock.cpp b/modules/juce_core/memory/juce_MemoryBlock.cpp
+index c42a816..86fbaec 100644
+--- a/modules/juce_core/memory/juce_MemoryBlock.cpp
++++ b/modules/juce_core/memory/juce_MemoryBlock.cpp
+@@ -390,7 +390,22 @@ String MemoryBlock::toBase64Encoding() const
+     d += initialLen;
+     d.write ('.');
+ 
+-    for (size_t i = 0; i < numChars; ++i)
++    // MAGDA: three bytes make four characters, LSB first as getBitRange() reads them; the
++    // per-character getBitRange() took ~0.3 s per 100 MB plugin state (2026-12-14).
++    const auto* bytes = reinterpret_cast<const uint8*> (data.get());
++    const auto wholeGroups = size / 3;
++    size_t i = 0;
++
++    for (size_t g = 0; g < wholeGroups; ++g, i += 4)
++    {
++        const auto v = (uint32) bytes[g * 3] | ((uint32) bytes[g * 3 + 1] << 8) | ((uint32) bytes[g * 3 + 2] << 16);
++        d.write ((juce_wchar) (uint8) base64EncodingTable[v & 63]);
++        d.write ((juce_wchar) (uint8) base64EncodingTable[(v >> 6) & 63]);
++        d.write ((juce_wchar) (uint8) base64EncodingTable[(v >> 12) & 63]);
++        d.write ((juce_wchar) (uint8) base64EncodingTable[(v >> 18) & 63]);
++    }
++
++    for (; i < numChars; ++i)
+         d.write ((juce_wchar) (uint8) base64EncodingTable[getBitRange (i * 6, 6)]);
+ 
+     d.writeNull();
+diff --git a/modules/juce_core/streams/juce_MemoryOutputStream.cpp b/modules/juce_core/streams/juce_MemoryOutputStream.cpp
+index fdd7ef4..ba36906 100644
+--- a/modules/juce_core/streams/juce_MemoryOutputStream.cpp
++++ b/modules/juce_core/streams/juce_MemoryOutputStream.cpp
+@@ -93,7 +93,8 @@ char* MemoryOutputStream::prepareToWrite (size_t numBytes)
+     if (blockToUse != nullptr)
+     {
+         if (storageNeeded >= blockToUse->getSize())
+-            blockToUse->ensureSize ((storageNeeded + jmin (storageNeeded / 2, (size_t) (1024 * 1024)) + 32) & ~(size_t) 31);
++            // MAGDA: geometric growth; a +1 MB cap made writing ~100 MB quadratic (2026-12-14).
++            blockToUse->ensureSize ((storageNeeded + storageNeeded / 2 + 32) & ~(size_t) 31);
+ 
+         data = static_cast<char*> (blockToUse->getData());
+     }
+diff --git a/modules/juce_core/xml/juce_XmlElement.cpp b/modules/juce_core/xml/juce_XmlElement.cpp
+index 6107dac..b0a4252 100644
+--- a/modules/juce_core/xml/juce_XmlElement.cpp
++++ b/modules/juce_core/xml/juce_XmlElement.cpp
+@@ -219,18 +219,32 @@ namespace XmlOutputFunctions
+     {
+         auto t = text.getCharPointer();
+ 
++        // MAGDA: legal characters are single-byte ASCII, so runs of them are written in one call
++        // rather than a byte per call (a 99 MB plugin state took ~3 s, 2026-12-14).
++        auto runStart = t.getAddress();
++
+         for (;;)
+         {
++            auto* const before = t.getAddress();
+             auto character = (uint32) t.getAndAdvance();
+ 
+-            if (character == 0)
+-                break;
++            if (character != 0 && LegalCharLookupTable::isLegal (character))
++                continue;
+ 
+-            if (LegalCharLookupTable::isLegal (character))
++            if (before > runStart)
+             {
+-                outputStream << (char) character;
++                if constexpr (sizeof (*before) == 1)
++                    outputStream.write (runStart, (size_t) (before - runStart));
++                else
++                    for (auto p = String::CharPointerType (runStart); p.getAddress() < before;)
++                        outputStream << (char) p.getAndAdvance();
+             }
+-            else
++
++            runStart = t.getAddress();
++
++            if (character == 0)
++                break;
++
+             {
+                 switch (character)
+                 {

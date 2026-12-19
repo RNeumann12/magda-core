@@ -6,6 +6,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <cstdlib>
 
+#include "ScopedPresetEnvironment.hpp"
 #include "magda/daw/core/AppPaths.hpp"
 #include "magda/daw/core/Config.hpp"
 #include "magda/daw/core/PresetManager.hpp"

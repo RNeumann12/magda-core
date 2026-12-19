@@ -469,6 +469,7 @@ void MainWindow::launchAudioExport(const ExportAudioDialog::Settings& settings, 
         auto base = exportRequest(settings, requestedRange);
 
         if (!settings.stems) {
+            const auto chooserDestination = chosen;
             if (!chosen.hasFileExtension(extension))
                 chosen = chosen.withFileExtension(extension);
 
@@ -479,10 +480,24 @@ void MainWindow::launchAudioExport(const ExportAudioDialog::Settings& settings, 
                 chordId != magda::INVALID_TRACK_ID)
                 base.excludedTrackIds = {chordId};
 
-            startAudioExport(engine, {base}, trEllipsis("export.progress.exporting_audio"),
-                             tr("export.alert.audio_success_prefix") + "\n" +
-                                 chosen.getFullPathName(),
-                             requestedStart, requestedEnd, resumePlaybackAfterRender);
+            auto start = [engine, base, requestedStart, requestedEnd, resumePlaybackAfterRender] {
+                startAudioExport(engine, {base}, trEllipsis("export.progress.exporting_audio"),
+                                 tr("export.alert.audio_success_prefix") + "\n" +
+                                     base.destination.getFullPathName(),
+                                 requestedStart, requestedEnd, resumePlaybackAfterRender);
+            };
+            if (chosen != chooserDestination && chosen.existsAsFile()) {
+                juce::AlertWindow::showOkCancelBox(
+                    juce::AlertWindow::QuestionIcon, tr("dialogs.export_audio"),
+                    tr("export.alert.replace_mix_body") + "\n" + chosen.getFullPathName(),
+                    tr("export.alert.replace_button"), tr("dialogs.cancel"), nullptr,
+                    juce::ModalCallbackFunction::create([start](int result) {
+                        if (result != 0)
+                            start();
+                    }));
+            } else {
+                start();
+            }
             return;
         }
 
@@ -507,16 +522,26 @@ void MainWindow::launchAudioExport(const ExportAudioDialog::Settings& settings, 
 
         const auto existing = std::ranges::count_if(
             requests, [](const OfflineRenderRequest& r) { return r.destination.existsAsFile(); });
-        if (existing == 0) {
-            start();
-            return;
+        const auto count = static_cast<int>(requests.size());
+        juce::String preview =
+            tr("export.alert.stems_review_body").replace("{0}", juce::String(count)) + "\n" +
+            chosen.getFullPathName() + "\n";
+        const int shown = juce::jmin(count, 5);
+        for (int i = 0; i < shown; ++i)
+            preview += "\n" + requests[static_cast<std::size_t>(i)].destination.getFileName();
+        if (shown < count)
+            preview +=
+                "\n" +
+                tr("export.alert.stems_review_more").replace("{0}", juce::String(count - shown));
+        if (existing > 0) {
+            preview +=
+                "\n\n" + tr("export.alert.replace_body").replace("{0}", juce::String(existing));
         }
 
         juce::AlertWindow::showOkCancelBox(
-            juce::AlertWindow::QuestionIcon, tr("export.alert.replace_title"),
-            tr("export.alert.replace_body").replace("{0}", juce::String(existing)),
-            tr("export.alert.replace_button"), tr("dialogs.cancel"), nullptr,
-            juce::ModalCallbackFunction::create([start](int result) {
+            juce::AlertWindow::QuestionIcon, tr("export.alert.stems_review_title"), preview,
+            tr(existing > 0 ? "export.alert.replace_button" : "export_audio.button.export"),
+            tr("dialogs.cancel"), nullptr, juce::ModalCallbackFunction::create([start](int result) {
                 if (result != 0)
                     start();
             }));

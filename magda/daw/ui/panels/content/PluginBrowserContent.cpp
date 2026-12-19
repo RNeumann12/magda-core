@@ -13,6 +13,7 @@
 #include "../../../../agents/sound_design_agent.hpp"
 #include "../../components/common/AiSoundDesignerIcon.hpp"
 #include "../../dialogs/ParameterConfigDialog.hpp"
+#include "../../dialogs/settings/SettingsWindow.hpp"
 #include "../../themes/ActiveTheme.hpp"
 #include "../../themes/FontManager.hpp"
 #include "../../themes/SmallComboBoxLookAndFeel.hpp"
@@ -36,6 +37,7 @@
 #include "core/PluginPreferences.hpp"
 #include "core/PresetManager.hpp"
 #include "core/RackDevices.hpp"
+#include "core/StringTable.hpp"
 #include "core/TrackManager.hpp"
 #include "engine/PluginMetadataStore.hpp"
 #include "engine/PluginService.hpp"
@@ -289,22 +291,25 @@ class PluginBrowserContent::PluginTreeItem : public juce::TreeViewItem {
         // Format badge on the right (reserve space before drawing name)
         auto formatBounds = bounds.removeFromRight(40);
 
-        // Plugin name
+        // Keep the scripting alias visible only when the name and alias both fit.
+        const auto nameFont = FontManager::getInstance().getUIFont(12.0f);
+        const auto aliasFont = FontManager::getInstance().getUIFont(10.0f);
+        const auto nameBounds = bounds.reduced(4, 0);
         g.setColour(ActiveTheme::getTextColour());
-        g.setFont(FontManager::getInstance().getUIFont(12.0f));
-        auto nameBounds = bounds.reduced(4, 0);
-        juce::GlyphArrangement glyphs;
-        glyphs.addLineOfText(FontManager::getInstance().getUIFont(12.0f), plugin_.name, 0.0f, 0.0f);
-        auto nameWidth =
-            static_cast<int>(std::ceil(glyphs.getBoundingBox(0, -1, false).getWidth()));
+        g.setFont(nameFont);
         g.drawText(plugin_.name, nameBounds, juce::Justification::centredLeft);
 
-        // Alias after the name (dimmed)
         if (plugin_.alias.isNotEmpty()) {
-            auto aliasBounds = nameBounds.withLeft(nameBounds.getX() + nameWidth + 6);
-            g.setColour(ActiveTheme::getSecondaryTextColour().withAlpha(0.5f));
-            g.setFont(FontManager::getInstance().getUIFont(10.0f));
-            g.drawText("@" + plugin_.alias, aliasBounds, juce::Justification::centredLeft);
+            const auto alias = "@" + plugin_.alias;
+            const int aliasStart =
+                juce::GlyphArrangement::getStringWidthInt(nameFont, plugin_.name) + 6;
+            const int aliasWidth = juce::GlyphArrangement::getStringWidthInt(aliasFont, alias);
+            if (aliasStart + aliasWidth <= nameBounds.getWidth()) {
+                g.setColour(ActiveTheme::getSecondaryTextColour().withAlpha(0.5f));
+                g.setFont(aliasFont);
+                g.drawText(alias, nameBounds.withTrimmedLeft(aliasStart),
+                           juce::Justification::centredLeft);
+            }
         }
         g.setColour(ActiveTheme::getSecondaryTextColour());
         g.setFont(FontManager::getInstance().getUIFont(9.0f));
@@ -322,6 +327,21 @@ class PluginBrowserContent::PluginTreeItem : public juce::TreeViewItem {
 
     void itemDoubleClicked(const juce::MouseEvent&) override {
         owner_.addToSelectedTrack(plugin_);
+    }
+
+    void itemSelectionChanged(bool) override {
+        owner_.updateInsertTarget();
+    }
+
+    juce::String getTooltip() override {
+        const auto vendor =
+            plugin_.manufacturer.isNotEmpty() ? " / " + plugin_.manufacturer : juce::String{};
+        const auto alias = plugin_.alias.isNotEmpty() ? "\n@" + plugin_.alias : juce::String{};
+        return plugin_.name + vendor + "\n" + plugin_.format + alias;
+    }
+
+    const PluginBrowserInfo& getPlugin() const {
+        return plugin_;
     }
 
     int getItemHeight() const override {
@@ -510,6 +530,13 @@ PluginBrowserContent::PluginBrowserContent() {
 
     // Setup search box
     searchBox_.onTextChange = [this]() { filterBySearch(searchBox_.getText()); };
+    searchBox_.onReturnKey = [this] {
+        if (auto* first = pluginTree_.getItemOnRow(0)) {
+            first->setSelected(true, true);
+            pluginTree_.scrollToKeepItemVisible(first);
+            pluginTree_.grabKeyboardFocus();
+        }
+    };
     searchBox_.shareSearchTerm();
     addAndMakeVisible(searchBox_);
 
@@ -526,7 +553,7 @@ PluginBrowserContent::PluginBrowserContent() {
     viewModeSelector_.onChange = [this]() {
         currentViewMode_ = static_cast<ViewMode>(viewModeSelector_.getSelectedId() - 1);
         saveViewMode();
-        rebuildTree();
+        filterBySearch(searchBox_.getText());
     };
     addAndMakeVisible(viewModeSelector_);
 
@@ -534,7 +561,25 @@ PluginBrowserContent::PluginBrowserContent() {
     pluginTree_.setDefaultOpenness(false);
     pluginTree_.setMultiSelectEnabled(false);
     pluginTree_.setOpenCloseButtonsVisible(false);  // We draw our own
+    pluginTree_.onActivateLeaf = [this] {
+        const auto* entry = dynamic_cast<PluginTreeItem*>(pluginTree_.getSelectedItem(0));
+        return entry != nullptr && entry->getNumSubItems() == 0 && addSelectedEntry();
+    };
     addAndMakeVisible(pluginTree_);
+    browserStatus_.setFont(FontManager::getInstance().getUIFont(11.0f));
+    browserStatus_.setBorderSize({});
+    addChildComponent(browserStatus_);
+    scanSettings_.setButtonText(tr("settings.section.plugins"));
+    scanSettings_.setTooltip(tr("panels.plugin_scan_settings"));
+    scanSettings_.onClick = [] { SettingsWindow::show(SettingsSectionId::Plugins); };
+    addChildComponent(scanSettings_);
+    insertTarget_.setFont(FontManager::getInstance().getUIFont(11.0f));
+    insertTarget_.setBorderSize({});
+    addAndMakeVisible(insertTarget_);
+    addButton_.setTooltip(tr("panels.plugin_add_hint"));
+    addButton_.onClick = [this] { addSelectedEntry(); };
+    addAndMakeVisible(addButton_);
+    magda::TrackManager::getInstance().addListener(this);
 
     applyThemeColours();
 
@@ -556,6 +601,8 @@ void PluginBrowserContent::applyThemeColours() {
     pluginTree_.setColour(juce::TreeView::backgroundColourId,
                           ActiveTheme::getColour(ActiveTheme::PANEL_BACKGROUND));
     pluginTree_.setColour(juce::TreeView::linesColourId, ActiveTheme::getBorderColour());
+    insertTarget_.setColour(juce::Label::textColourId, ActiveTheme::getSecondaryTextColour());
+    browserStatus_.setColour(juce::Label::textColourId, ActiveTheme::getSecondaryTextColour());
 
     loadCategoryIcons();
 }
@@ -588,7 +635,78 @@ void PluginBrowserContent::lookAndFeelChanged() {
 }
 
 bool PluginBrowserContent::keyPressed(const juce::KeyPress& key) {
+    if (key == juce::KeyPress(juce::KeyPress::returnKey, juce::ModifierKeys::commandModifier, 0) &&
+        pluginTree_.hasKeyboardFocus(true))
+        return addSelectedEntry();
     return searchBox_.handleFocusShortcut(key);
+}
+
+void PluginBrowserContent::updateInsertTarget() {
+    auto& tracks = magda::TrackManager::getInstance();
+    const auto* track = tracks.getTrack(tracks.getSelectedTrack());
+    const auto text =
+        track ? "Add to " + track->name : juce::String("Select a track to add devices");
+    insertTarget_.setText(text, juce::dontSendNotification);
+    insertTarget_.setTooltip(text);
+    addButton_.setEnabled(track != nullptr &&
+                          dynamic_cast<PluginTreeItem*>(pluginTree_.getSelectedItem(0)) != nullptr);
+}
+
+bool PluginBrowserContent::addSelectedEntry() {
+    auto* entry = dynamic_cast<PluginTreeItem*>(pluginTree_.getSelectedItem(0));
+    if (entry == nullptr || !addButton_.isEnabled())
+        return false;
+    const auto plugin = entry->getPlugin();
+    addToSelectedTrack(plugin);
+    return true;
+}
+
+void PluginBrowserContent::updateBrowserStatus() {
+    auto& service = PluginService::getInstance();
+    juce::String status;
+    bool showSettings = false;
+    const bool running = service.isScanRunning();
+    if (running) {
+        status = tr("panels.plugin_scanning");
+        if (const auto progress = service.scanProgress())
+            status += " " + juce::String(juce::roundToInt(*progress * 100.0f)) + "%";
+        showSettings = true;
+    } else if (service.knownList() != nullptr) {
+        const auto count = service.excludedPlugins().size();
+        if (count > 0) {
+            status = tr("panels.plugin_excluded").replace("{0}", juce::String(count));
+            showSettings = true;
+        }
+    }
+    if (rootItem_ && rootItem_->getNumSubItems() == 0)
+        status = tr("panels.plugin_no_results") + (status.isEmpty() ? status : " | " + status);
+
+    browserStatus_.setText(status, juce::dontSendNotification);
+    browserStatus_.setTooltip(status);
+    if (browserStatus_.isVisible() != status.isNotEmpty() ||
+        scanSettings_.isVisible() != showSettings) {
+        browserStatus_.setVisible(status.isNotEmpty());
+        scanSettings_.setVisible(showSettings);
+        resized();
+    }
+}
+
+void PluginBrowserContent::timerCallback() {
+    if (isShowing())
+        updateBrowserStatus();
+}
+
+void PluginBrowserContent::tracksChanged() {
+    updateInsertTarget();
+}
+
+void PluginBrowserContent::trackSelectionChanged(TrackId) {
+    updateInsertTarget();
+}
+
+void PluginBrowserContent::trackPropertyChanged(int trackId) {
+    if (trackId == magda::TrackManager::getInstance().getSelectedTrack())
+        updateInsertTarget();
 }
 
 void PluginBrowserContent::paint(juce::Graphics& g) {
@@ -615,11 +733,30 @@ void PluginBrowserContent::resized() {
 
     bounds.removeFromTop(6);
 
-    // Tree view takes remaining space
+    if (browserStatus_.isVisible()) {
+        auto statusRow = bounds.removeFromTop(24);
+        if (scanSettings_.isVisible()) {
+            const auto font = FontManager::getInstance().getUIFont(12.0f);
+            const auto width =
+                juce::GlyphArrangement::getStringWidthInt(font, scanSettings_.getButtonText()) + 18;
+            scanSettings_.setBounds(statusRow.removeFromRight(width));
+            statusRow.removeFromRight(6);
+        }
+        browserStatus_.setBounds(statusRow);
+        bounds.removeFromTop(4);
+    }
+
+    auto insertion = bounds.removeFromBottom(28);
+    addButton_.setBounds(insertion.removeFromRight(54));
+    insertion.removeFromRight(6);
+    insertTarget_.setBounds(insertion);
+    bounds.removeFromBottom(6);
     pluginTree_.setBounds(bounds);
 }
 
 void PluginBrowserContent::onActivated() {
+    startTimerHz(3);
+    updateBrowserStatus();
     // The known list arrives with the engine, which need not have been up when this
     // panel was built.
     if (listening_ || PluginService::getInstance().knownList() == nullptr)
@@ -631,10 +768,11 @@ void PluginBrowserContent::onActivated() {
 }
 
 void PluginBrowserContent::onDeactivated() {
-    // Could save state here
+    stopTimer();
 }
 
 void PluginBrowserContent::onPanelExpanded() {
+    updateBrowserStatus();
     searchBox_.grabKeyboardFocus();
 }
 
@@ -712,6 +850,7 @@ void PluginBrowserContent::loadExternalPlugins() {
 }
 
 PluginBrowserContent::~PluginBrowserContent() {
+    magda::TrackManager::getInstance().removeListener(this);
     magda::PluginPreferences::getInstance().removeListener(this);
     magda::PresetManager::getInstance().removeListener(this);
     if (listening_)
@@ -855,10 +994,11 @@ void PluginBrowserContent::rebuildTree() {
     // Open first level
     for (int i = 0; i < rootItem_->getNumSubItems(); ++i)
         rootItem_->getSubItem(i)->setOpen(true);
+    updateInsertTarget();
+    updateBrowserStatus();
 }
 
 void PluginBrowserContent::filterBySearch(const juce::String& searchText) {
-    // For now just rebuild - a real implementation would filter the tree
     if (searchText.isEmpty()) {
         rebuildTree();
         return;
@@ -870,6 +1010,8 @@ void PluginBrowserContent::filterBySearch(const juce::String& searchText) {
     auto root = std::make_unique<CategoryTreeItem>("Search Results");
 
     for (const auto& plugin : plugins_) {
+        if (currentViewMode_ == ViewMode::Favorites && !plugin.isFavorite)
+            continue;
         const auto effectiveCategory = effectiveCategoryForPlugin(plugin);
         const auto effectiveSubcategory = effectiveSubcategoryForPlugin(plugin);
         if (plugin.name.containsIgnoreCase(searchText) ||
@@ -891,6 +1033,8 @@ void PluginBrowserContent::filterBySearch(const juce::String& searchText) {
     pluginTree_.setRootItem(rootItem_.get());
     pluginTree_.setRootItemVisible(false);
     rootItem_->setOpen(true);
+    updateInsertTarget();
+    updateBrowserStatus();
 }
 
 void PluginBrowserContent::addToSelectedTrack(const PluginBrowserInfo& plugin) {

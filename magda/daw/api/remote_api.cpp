@@ -122,6 +122,99 @@ juce::var arraySchema(const juce::var& itemSchema) {
     return schema;
 }
 
+void setSchemaProperty(const juce::var& schema, const char* name, const juce::var& value) {
+    schema["properties"].getDynamicObject()->setProperty(name, value);
+}
+
+juce::var analysisPositionSchema() {
+    return parseSchema(R"json({"type":"object","properties":{
+        "seconds":{"type":"number"},"beat":{"type":"number"},"bar":{"type":"string"}
+    },"required":["seconds"],"additionalProperties":false})json");
+}
+
+juce::var analysisImageSchema() {
+    return parseSchema(R"json({"type":"object","properties":{
+        "mimeType":{"enum":["image/jpeg","image/png"]},
+        "width":{"type":"integer","minimum":1},"height":{"type":"integer","minimum":1},
+        "path":{"type":"string"},"data":{"type":"string",
+        "description":"Base64 image data, an MCP image-content placeholder, or an empty string when omitted."}
+    },"required":["mimeType","width","height","path","data"],"additionalProperties":false})json");
+}
+
+juce::var analysisSourceSchema() {
+    auto result = parseSchema(R"json({"type":"object","properties":{
+        "kind":{"enum":["clip","file","render"]},
+        "measurementMode":{"enum":["clip-sources","file","rendered-playback"]},
+        "playbackEquivalent":{"type":"boolean"},"omittedProcessing":{"type":"array","items":{"type":"string"}},
+        "clipId":{"type":"integer"},"trackId":{"type":"integer"},"name":{"type":"string"},
+        "looped":{"type":"boolean"},"clipGainAndFadesApplied":{"type":"boolean"},
+        "path":{"type":"string"},"startSeconds":{"type":"number"},"endSeconds":{"type":"number"},
+        "fileLengthSeconds":{"type":"number"},"sampleRate":{"type":"number"},
+        "renderJobId":{"type":"string"},"startBeat":{"type":"number"},"endBeat":{"type":"number"},
+        "tailSeconds":{"type":"number"},"includeTrackEffects":{"type":"boolean"},
+        "includeMasterEffects":{"type":"boolean"},"normalised":{"type":"boolean"}
+    },"required":["kind","measurementMode"],"additionalProperties":false})json");
+    auto part = parseSchema(R"json({"type":"object","properties":{
+        "file":{"type":"string"},"path":{"type":"string"},"fileSampleRate":{"type":"number"},
+        "sourceStartSeconds":{"type":"number"},"sourceEndSeconds":{"type":"number"}
+    },"required":["file","path","fileSampleRate","sourceStartSeconds","sourceEndSeconds","timelineStart","timelineEnd"],
+    "additionalProperties":false})json");
+    const auto position = analysisPositionSchema();
+    setSchemaProperty(part, "timelineStart", position);
+    setSchemaProperty(part, "timelineEnd", position);
+    setSchemaProperty(result, "sources", arraySchema(part));
+    setSchemaProperty(result, "start", position);
+    setSchemaProperty(result, "end", position);
+    return result;
+}
+
+juce::var audioAnalysisSchema(bool includePlatformTargets) {
+    auto result = parseSchema(R"json({"type":"object","properties":{
+      "durationSeconds":{"type":"number"},"sampleRate":{"type":"number"},"channels":{"type":"integer","minimum":1,"maximum":2},
+      "loudness":{"type":"object","properties":{
+        "integratedLufs":{"type":"number"},"shortTermMaxLufs":{"type":"number"},
+        "momentaryMaxLufs":{"type":"number"},"loudnessRangeLu":{"type":"number"},
+        "integratedValid":{"type":"boolean"},"momentaryValid":{"type":"boolean"},
+        "shortTermValid":{"type":"boolean"},"loudnessRangeValid":{"type":"boolean"},
+        "seriesStepSeconds":{"type":"number"},"shortTermSeriesLufs":{"type":"array","items":{"type":"number"}}
+      },"required":["integratedLufs","shortTermMaxLufs","momentaryMaxLufs","loudnessRangeLu","integratedValid",
+                    "momentaryValid","shortTermValid","loudnessRangeValid","seriesStepSeconds","shortTermSeriesLufs"],"additionalProperties":false},
+      "levels":{"type":"object","properties":{
+        "samplePeakDbfs":{"type":"number"},"truePeakDbtp":{"type":["number","null"]},"truePeakValid":{"type":"boolean"},
+        "rmsDbfs":{"type":"number"},"crestFactorDb":{"type":"number"},"plrDb":{"type":"number"},
+        "clippedSamples":{"type":"integer"},"dcOffset":{"type":"array","items":{"type":"number"}}
+      },"required":["samplePeakDbfs","truePeakDbtp","truePeakValid","rmsDbfs","crestFactorDb","plrDb","clippedSamples","dcOffset"],
+      "additionalProperties":false},
+      "stereo":{"type":"object","properties":{"correlation":{"type":"number"},"width":{"type":"number"}},
+                "required":["correlation","width"],"additionalProperties":false},
+      "tonal":{"type":"object","properties":{
+        "spectralCentroidHz":{"type":"number"},"spectralFlatness":{"type":"number"},"spectralRolloffHz":{"type":"number"},
+        "bandsDb":{"type":"object","additionalProperties":{"type":"number"}},
+        "thirdOctaveHz":{"type":"array","items":{"type":"number"}},"thirdOctaveDb":{"type":"array","items":{"type":"number"}}
+      },"required":["spectralCentroidHz","spectralFlatness","spectralRolloffHz","bandsDb","thirdOctaveHz","thirdOctaveDb"],
+      "additionalProperties":false},
+      "transientCount":{"type":"integer"},"transientsPerSecond":{"type":"number"}
+    },"required":["source","durationSeconds","sampleRate","channels","loudness","levels","stereo","tonal",
+                  "silences","transientCount","transientsPerSecond"],"additionalProperties":false})json");
+    setSchemaProperty(result, "source", analysisSourceSchema());
+    auto region = parseSchema(R"json({"type":"object","properties":{"seconds":{"type":"number"}},
+                                     "required":["start","end","seconds"],"additionalProperties":false})json");
+    const auto position = analysisPositionSchema();
+    setSchemaProperty(region, "start", position);
+    setSchemaProperty(region, "end", position);
+    setSchemaProperty(result, "silences", arraySchema(region));
+    if (includePlatformTargets) {
+        result["required"].getArray()->add("platformTargets");
+        setSchemaProperty(result, "platformTargets", parseSchema(R"json({"type":"array","items":{
+            "type":"object","properties":{"platform":{"type":"string"},"targetLufs":{"type":"number"},
+            "maxTruePeakDbtp":{"type":"number"},"playbackGainDb":{"type":"number"},
+            "truePeakAfterGainDbtp":{"type":"number"},"truePeakOk":{"type":"boolean"}},
+            "required":["platform","targetLufs","maxTruePeakDbtp","playbackGainDb","truePeakAfterGainDbtp","truePeakOk"],
+            "additionalProperties":false}})json"));
+    }
+    return result;
+}
+
 const juce::var& midiNoteSchema() {
     static const auto value = parseSchema(R"json({
         "type":"object",
@@ -1003,7 +1096,10 @@ const juce::var& deviceParameterSchema() {
             "visible":{"type":"boolean"},
             "miniMixer":{"type":"boolean"},
             "aiAgentEnabled":{"type":"boolean"},
-            "pending":{"type":"boolean"}
+            "pending":{"type":"boolean"},
+            "defaultText":{"type":"string"},
+            "group":{"type":"string"},
+            "tooltip":{"type":"string"}
         },
         "required":["index","stableId","name","unit","minValue","maxValue","defaultValue",
                     "currentValue","normalizedValue","text","scale","choices","visible",
@@ -2305,6 +2401,9 @@ juce::var toJson(const DeviceParameterDto& dto) {
     object->setProperty("aiAgentEnabled", dto.aiAgentEnabled);
     if (dto.pending)
         object->setProperty("pending", *dto.pending);
+    object->setProperty("defaultText", dto.defaultText);
+    object->setProperty("group", dto.group);
+    object->setProperty("tooltip", dto.tooltip);
     return object;
 }
 
@@ -2887,6 +2986,9 @@ std::optional<DeviceParameterDto> deviceParameterFromJson(const juce::var& json,
     dto.aiAgentEnabled = static_cast<bool>(json["aiAgentEnabled"]);
     if (json.hasProperty("pending"))
         dto.pending = static_cast<bool>(json["pending"]);
+    dto.defaultText = json["defaultText"].toString();
+    dto.group = json["group"].toString();
+    dto.tooltip = json["tooltip"].toString();
     return dto;
 }
 
@@ -3272,15 +3374,18 @@ OperationRegistry::OperationRegistry() {
         projectTransitionInput, projectSchema());
     add("project.close", "Close the current project", OperationAccess::Write,
         &handlers::projectClose, projectTransitionInput, projectSchema());
-    add("project.open", "Open a project from an absolute path", OperationAccess::Control,
-        &handlers::projectOpen, operationInputSchema(R"json({
+    add("project.open",
+        "Open a MAGDA project or import a Waveform .tracktionedit from an absolute path",
+        OperationAccess::Control, &handlers::projectOpen, operationInputSchema(R"json({
             "type":"object",
             "properties":{
                 "path":{"type":"string","minLength":1,"maxLength":4096},
                 "dirtyPolicy":{"type":"string","enum":["fail","discard"]},
                 "autosavePolicy":{"type":"string","enum":["fail","recover","ignore"]},
                 "missingMediaPolicy":{"type":"string","enum":["fail","allow"]},
-                "unavailableDevicePolicy":{"type":"string","enum":["fail","allow"]}
+                "unavailableDevicePolicy":{"type":"string","enum":["fail","allow"]},
+                "waveformMuted":{"type":"string","enum":["keep","skip"],
+                    "description":"For a .tracktionedit: keep muted tracks and clips (default) or leave them out"}
             },
             "required":["path","dirtyPolicy","autosavePolicy","missingMediaPolicy",
                         "unavailableDevicePolicy"],
@@ -3331,14 +3436,16 @@ OperationRegistry::OperationRegistry() {
     const auto markerSchema = parseSchema(R"json({
         "type":"object","properties":{
             "id":{"type":"integer","minimum":1},"name":{"type":"string"},
-            "beat":{"type":"number","minimum":0},
+            "beat":{"type":"number","minimum":0},"bar":{"type":"string"},
+            "seconds":{"type":"number","minimum":0},
             "colourArgb":{"type":"integer","minimum":0,"maximum":4294967295}
-        },"required":["id","name","beat","colourArgb"],"additionalProperties":false
+        },"required":["id","name","beat","bar","seconds","colourArgb"],"additionalProperties":false
     })json");
     // Images of the session (#3699): sent to MCP clients as image content.
     const auto imageSchema = parseSchema(R"json({"type":"object","properties":{
         "mimeType":{"type":"string","enum":["image/png","image/jpeg"]},
-        "width":{"type":"integer"},"height":{"type":"integer"},"data":{"type":"string"}
+        "width":{"type":"integer"},"height":{"type":"integer"},"data":{"type":"string"},
+        "path":{"type":"string"}
     },"required":["mimeType","width","height","data"],"additionalProperties":false})json");
     const auto barPositionSchema = parseSchema(R"json({"type":"object","properties":{
         "beat":{"type":"number"},"bar":{"type":"integer"},"beatInBar":{"type":"number"}
@@ -3360,7 +3467,8 @@ OperationRegistry::OperationRegistry() {
                 "startBeat":{"type":"number","minimum":0},
                 "endBeat":{"type":"number","minimum":0},
                 "width":{"type":"integer","minimum":400,"maximum":4000},
-                "trackHeight":{"type":"integer","minimum":24,"maximum":200}
+                "trackHeight":{"type":"integer","minimum":24,"maximum":200},
+                "includeImageData":{"type":"boolean"},"persist":{"type":"boolean"}
             },"additionalProperties":false
         })json"),
         timelineImageResult);
@@ -3377,18 +3485,23 @@ OperationRegistry::OperationRegistry() {
         OperationAccess::Read, &handlers::uiScreenshot, operationInputSchema(R"json({
             "type":"object","properties":{
                 "windows":{"type":"string","enum":["main","all"]},
-                "maxWidth":{"type":"integer","minimum":320,"maximum":3840}
+                "maxWidth":{"type":"integer","minimum":320,"maximum":3840},
+                "includeImageData":{"type":"boolean"},"persist":{"type":"boolean"}
             },"additionalProperties":false
         })json"),
         screenshotResult);
     add("markers.list", "List the project's timeline markers by position", OperationAccess::Read,
         &handlers::markersList, emptyObjectSchema(), arraySchema(markerSchema));
-    add("markers.create", "Add a named timeline marker at a beat; one marker per position",
+    add("markers.create",
+        "Add a named timeline marker at a beat, a bar (1-based, may be fractional) or seconds; "
+        "one marker per position",
         OperationAccess::Write, &handlers::markersCreate, operationInputSchema(R"json({
             "type":"object","properties":{
-                "beat":{"type":"number","minimum":0},"name":{"type":"string","maxLength":256},
+                "beat":{"type":"number","minimum":0},
+                "bar":{"type":"number","minimum":1,"maximum":10000000},
+                "seconds":{"type":"number","minimum":0},"name":{"type":"string","maxLength":256},
                 "colourArgb":{"type":"integer","minimum":0,"maximum":4294967295}
-            },"required":["beat"],"additionalProperties":false
+            },"additionalProperties":false
         })json"),
         markerSchema);
     add("markers.update", "Rename, move or recolour a timeline marker", OperationAccess::Write,
@@ -3396,6 +3509,8 @@ OperationRegistry::OperationRegistry() {
             "type":"object","properties":{
                 "id":{"type":"integer","minimum":1},"name":{"type":"string","maxLength":256},
                 "beat":{"type":"number","minimum":0},
+                "bar":{"type":"number","minimum":1,"maximum":10000000},
+                "seconds":{"type":"number","minimum":0},
                 "colourArgb":{"type":"integer","minimum":0,"maximum":4294967295}
             },"required":["id"],"additionalProperties":false
         })json"),
@@ -5156,6 +5271,497 @@ OperationRegistry::OperationRegistry() {
             .inputSchema["properties"]["steps"]["items"]["properties"]["method"]
             .getDynamicObject()
             ->setProperty("enum", methods);
+    }
+
+    // -----------------------------------------------------------------------
+    // AI eyes and ears: overview, markers, parameter meaning, audio content, images.
+    // Every one is a plain operation, so it is an MCP tool and a WebSocket method alike.
+    // -----------------------------------------------------------------------
+    {
+        const juce::String sourceProperties = R"json(
+            "clipId":{"type":"integer","minimum":0},
+            "file":{"type":"string","minLength":1,"maxLength":4096},
+            "startBeat":{"type":"number","minimum":0},
+            "endBeat":{"type":"number","minimum":0},
+            "startSeconds":{"type":"number","minimum":0},
+            "endSeconds":{"type":"number","minimum":0},
+            "renderJobId":{"type":"string","minLength":1,"maxLength":128},
+            "raw":{"type":"boolean"})json";
+        const auto withSource = [&](const juce::String& extra) {
+            const auto json = juce::String(R"json({"type":"object","properties":{)json") +
+                              sourceProperties +
+                              (extra.isNotEmpty() ? "," + extra : juce::String()) +
+                              R"json(},"additionalProperties":false})json";
+            return operationInputSchema(json.toRawUTF8());
+        };
+        const auto anyObject = parseSchema(R"json({"type":"object"})json");
+        add("project.previewWaveformImport",
+            "Preview a Waveform edit without changing the active project", OperationAccess::Read,
+            &handlers::projectPreviewWaveform, operationInputSchema(R"json({
+                "type":"object","properties":{"path":{"type":"string","minLength":1,"maxLength":4096},
+                    "waveformMuted":{"type":"string","enum":["keep","skip"]}},
+                "required":["path"],"additionalProperties":false
+            })json"),
+            parseSchema(R"json({"type":"object","properties":{
+                "name":{"type":"string"},"tempo":{"type":"number"},"trackCount":{"type":"integer"},
+                "clipCount":{"type":"integer"},"deviceCount":{"type":"integer"},"sendCount":{"type":"integer"},
+                "markerCount":{"type":"integer"},"automationLaneCount":{"type":"integer"},
+                "unavailablePluginCount":{"type":"integer"},
+                "missingOrUnreadableSourceCount":{"type":"integer"},"warningsTruncated":{"type":"boolean"},
+                "warnings":{"type":"array","maxItems":256,"items":{"type":"string"}}
+            },"required":["name","tempo","trackCount","clipCount","deviceCount","sendCount","markerCount",
+                "automationLaneCount","unavailablePluginCount",
+                "missingOrUnreadableSourceCount","warnings","warningsTruncated"],"additionalProperties":false})json"));
+        const juce::String imageProperties = R"json(
+            "width":{"type":"integer","minimum":200,"maximum":4000},
+            "height":{"type":"integer","minimum":120,"maximum":2000},
+            "includeImageData":{"type":"boolean"},"persist":{"type":"boolean"})json";
+
+        auto overview = parseSchema(R"json({"type":"object","properties":{
+            "project":{"type":"object"},"transport":{},"markers":{"type":"array","items":{"type":"object"}},
+            "tracks":{"type":"array","maxItems":128,"items":{"type":"object"}},"master":{"type":"object"},
+            "otherAutomation":{"type":"array","items":{"type":"object"}},"conventions":{"type":"string"},
+            "page":{"type":"object","properties":{
+                "view":{"enum":["arrangement","session","both"]},"matchingTracks":{"type":"integer"},
+                "matchingClipsOnTrackPage":{"type":"integer"},"notesTruncated":{"type":"boolean"},
+                "markersTruncated":{"type":"boolean"},"devicesTruncated":{"type":"boolean"},
+                "automationTruncated":{"type":"boolean"},"audioEventsTruncated":{"type":"boolean"},
+                "nextTrackOffset":{"type":["integer","null"]},"nextClipOffset":{"type":["integer","null"]}
+            },"required":["view","matchingTracks","matchingClipsOnTrackPage","notesTruncated","markersTruncated",
+                "devicesTruncated","automationTruncated","audioEventsTruncated","nextTrackOffset","nextClipOffset"],
+                "additionalProperties":false}
+        },"required":["project","transport","markers","tracks","page","otherAutomation","conventions"],
+        "additionalProperties":false})json");
+        const auto overviewPosition = analysisPositionSchema();
+        auto overviewProject = parseSchema(R"json({"type":"object","properties":{
+            "name":{"type":"string"},"path":{"type":"string"},"tempoBpm":{"type":"number"},
+            "timeSignature":{"type":"string"},"beatsPerBar":{"type":"number"},"sampleRate":{"type":"number"},
+            "lengthBars":{"type":"integer"},"key":{"type":"string"},"unsavedChanges":{"type":"boolean"},
+            "loop":{"type":"object","properties":{"enabled":{"type":"boolean"}},
+                "required":["enabled","start","end"],"additionalProperties":false}
+        },"required":["name","path","tempoBpm","timeSignature","beatsPerBar","sampleRate","lengthBars","key",
+                      "unsavedChanges","loop"],"additionalProperties":false})json");
+        setSchemaProperty(overviewProject["properties"]["loop"], "start", overviewPosition);
+        setSchemaProperty(overviewProject["properties"]["loop"], "end", overviewPosition);
+        setSchemaProperty(overview, "project", overviewProject);
+        auto overviewDevice = parseSchema(R"json({"type":"object","properties":{
+            "id":{"type":"integer"},"name":{"type":"string"},"type":{"type":"string"},"format":{"type":"string"},
+            "instrument":{"type":"boolean"},"bypassed":{"type":"boolean"},"inRack":{"type":"boolean"}
+        },"required":["id","name","type","format","instrument","bypassed","inRack","devicePath"],
+        "additionalProperties":false})json");
+        setSchemaProperty(overviewDevice, "devicePath", devicePathSchema());
+        auto overviewLane = parseSchema(R"json({"type":"object","properties":{
+            "laneId":{"type":"integer"},"name":{"type":"string"},"type":{"enum":["absolute","clip_based"]},
+            "pointCount":{"type":"integer"},"clipCount":{"type":"integer"}
+        },"required":["laneId","name","type","pointCount","clipCount","target"],"additionalProperties":false})json");
+        setSchemaProperty(overviewLane, "target", automationTargetSchema());
+        const auto overviewDevices = arraySchema(overviewDevice);
+        const auto overviewLanes = arraySchema(overviewLane);
+        auto overviewMaster = parseSchema(R"json({"type":"object","properties":{},
+            "required":["devices","automation"],"additionalProperties":false})json");
+        setSchemaProperty(overviewMaster, "devices", overviewDevices);
+        setSchemaProperty(overviewMaster, "automation", overviewLanes);
+        setSchemaProperty(overview, "master", overviewMaster);
+        setSchemaProperty(overview, "otherAutomation", overviewLanes);
+        setSchemaProperty(overview, "markers",
+                          parseSchema(R"json({"type":"array","maxItems":256,"items":{
+            "type":"object","properties":{"id":{"type":"integer"},"name":{"type":"string"},
+                "beat":{"type":"number"},"bar":{"type":"string"},"seconds":{"type":"number"}},
+            "required":["id","name","beat","bar","seconds"],"additionalProperties":false}})json"));
+
+        auto overviewClip = parseSchema(R"json({"type":"object","properties":{
+            "id":{"type":"integer"},"name":{"type":"string"},"type":{"enum":["audio","midi"]},
+            "enabled":{"type":"boolean"},"view":{"enum":["arrangement","session"]},"sceneIndex":{"type":"integer"},
+            "lengthBeats":{"type":"number"},"looped":{"type":"boolean"},"volumeDb":{"type":"number"},
+            "gainDb":{"type":"number"},"audioEventCount":{"type":"integer"},
+            "noteCount":{"type":"integer"},"pitchRange":{"type":"string"},
+            "notes":{"type":"array","maxItems":2048,"items":{"type":"object","properties":{
+                "pitch":{"type":"integer"},"name":{"type":"string"},"velocity":{"type":"integer"},
+                "startBeat":{"type":"number"},"lengthBeats":{"type":"number"}},
+                "required":["pitch","name","velocity","startBeat","lengthBeats"],"additionalProperties":false}}
+        },"required":["id","name","type","enabled","view","lengthBeats","looped"],"additionalProperties":false})json");
+        auto overviewEvent = parseSchema(R"json({"type":"object","properties":{
+            "file":{"type":"string"},"path":{"type":"string"},"sourceLengthSeconds":{"type":"number"},
+            "sourceOffsetSeconds":{"type":"number"},"fadeInSeconds":{"type":"number"},"fadeOutSeconds":{"type":"number"},
+            "reversed":{"type":"boolean"},"speedRatio":{"type":"number"},"warpMarkers":{"type":"integer"},
+            "pitchSemitones":{"type":"number"},"gainEnvelopePoints":{"type":"integer"}
+        },"required":["file","path","sourceLengthSeconds","sourceOffsetSeconds","fadeInSeconds","fadeOutSeconds",
+                      "reversed","speedRatio","warpMarkers","pitchSemitones","gainEnvelopePoints","start","end"],
+        "additionalProperties":false})json");
+        setSchemaProperty(overviewEvent, "start", overviewPosition);
+        setSchemaProperty(overviewEvent, "end", overviewPosition);
+        setSchemaProperty(overviewClip, "audio", arraySchema(overviewEvent));
+        setSchemaProperty(overviewClip, "start", overviewPosition);
+        setSchemaProperty(overviewClip, "end", overviewPosition);
+        auto overviewTrack = parseSchema(R"json({"type":"object","properties":{
+            "id":{"type":"integer"},"name":{"type":"string"},"type":{"type":"string"},"parentId":{"type":"integer"},
+            "volumeDb":{"type":"number"},"pan":{"type":"number"},"muted":{"type":"boolean"},"soloed":{"type":"boolean"},
+            "recordArmed":{"type":"boolean"},"frozen":{"type":"boolean"},"audioInput":{"type":"string"},
+            "midiInput":{"type":"string"},"output":{"type":"string"}
+        },"required":["id","name","type","volumeDb","pan","muted","soloed","recordArmed","frozen","audioInput",
+                "midiInput","output","devices","automation","clips"],"additionalProperties":false})json");
+        setSchemaProperty(overviewTrack, "devices", overviewDevices);
+        setSchemaProperty(overviewTrack, "automation", overviewLanes);
+        setSchemaProperty(overviewTrack, "sends", arraySchema(trackSendSchema()));
+        setSchemaProperty(overviewTrack, "clips", arraySchema(overviewClip));
+        setSchemaProperty(overview, "tracks", arraySchema(overviewTrack));
+        overview["properties"]["tracks"].getDynamicObject()->setProperty("maxItems", 128);
+        setSchemaProperty(overview, "transport", transportSchema());
+        add("ai.overview",
+            "Get a paged project overview: tempo, meter, loop, markers, and tracks with "
+            "its routing, volume/pan/mute/solo/arm, device chain, sends, automation lanes and "
+            "clips (bar.beat.tick, beats and seconds; audio clips with source file, source offset, "
+            "fades, gain, speed; MIDI clips with note count and range). Start here",
+            OperationAccess::Read, &handlers::aiOverview, operationInputSchema(R"json({
+                "type":"object","properties":{
+                    "includeMidiNotes":{"type":"boolean"},
+                    "view":{"type":"string","enum":["arrangement","session","both"]},
+                    "trackIds":{"type":"array","maxItems":128,"items":{"type":"integer"}},
+                    "trackOffset":{"type":"integer","minimum":0,"maximum":1000000},
+                    "trackLimit":{"type":"integer","minimum":1,"maximum":128},
+                    "clipOffset":{"type":"integer","minimum":0,"maximum":1000000},
+                    "clipLimit":{"type":"integer","minimum":1,"maximum":256},
+                    "noteLimit":{"type":"integer","minimum":0,"maximum":2048},
+                    "startBeat":{"type":"number","minimum":0},
+                    "endBeat":{"type":"number","minimum":0}
+                },
+                "additionalProperties":false
+            })json"),
+            overview);
+
+        const auto editingState = parseSchema(R"json({"type":"object","properties":{
+            "clipId":{"type":"integer"},"timeUnit":{"enum":["seconds","beats"]},
+            "activeTakeIndex":{"type":"integer"},"compActive":{"type":"boolean"},"warpEnabled":{"type":"boolean"},
+            "takes":{"type":"array","items":{"oneOf":[
+                {"type":"object","properties":{"path":{"type":"string"},"durationSeconds":{"type":"number"}},
+                 "required":["path","durationSeconds"],"additionalProperties":false},
+                {"type":"object","properties":{"noteCount":{"type":"integer"}},
+                 "required":["noteCount"],"additionalProperties":false}
+            ]}},
+            "compSections":{"type":"array","items":{"type":"object","properties":{
+                "start":{"type":"number"},"end":{"type":"number"},"takeIndex":{"type":"integer"}},
+                "required":["start","end","takeIndex"],"additionalProperties":false}},
+            "warpMarkers":{"type":"array","items":{"type":"object","properties":{
+                "sourceSeconds":{"type":"number"},"warpSeconds":{"type":"number"}},
+                "required":["sourceSeconds","warpSeconds"],"additionalProperties":false}}
+        },"required":["clipId","timeUnit","activeTakeIndex","compActive","takes","compSections"],
+        "additionalProperties":false})json");
+        add("clips.editingState", "Read loop takes, comp sections and authored warp markers",
+            OperationAccess::Read, &handlers::clipsEditingState, operationInputSchema(R"json({
+                "type":"object","properties":{"clipId":{"type":"integer","minimum":0}},
+                "required":["clipId"],"additionalProperties":false
+            })json"),
+            editingState);
+        add("clips.replaceWarpMarkers",
+            "Replace an audio clip's warp map in one undo step. Coordinates are source and warped "
+            "seconds",
+            OperationAccess::Write, &handlers::clipsReplaceWarp, operationInputSchema(R"json({
+                "type":"object","properties":{"clipId":{"type":"integer","minimum":0},
+                    "enabled":{"type":"boolean"},"markers":{"type":"array","maxItems":256,
+                    "items":{"type":"object","properties":{"sourceSeconds":{"type":"number","minimum":0},
+                    "warpSeconds":{"type":"number","minimum":0}},
+                    "required":["sourceSeconds","warpSeconds"],"additionalProperties":false}}},
+                "required":["clipId","markers"],"additionalProperties":false
+            })json"),
+            editingState);
+        add("clips.setActiveTake", "Select a recorded audio or MIDI take in one undo step",
+            OperationAccess::Write, &handlers::clipsSetTake, operationInputSchema(R"json({
+                "type":"object","properties":{"clipId":{"type":"integer","minimum":0},
+                    "takeIndex":{"type":"integer","minimum":0}},
+                "required":["clipId","takeIndex"],"additionalProperties":false
+            })json"),
+            editingState);
+        add("clips.setCompSection",
+            "Assign a range to a recorded take or clear the comp. Seconds for audio, beats for "
+            "MIDI",
+            OperationAccess::Write, &handlers::clipsSetComp, operationInputSchema(R"json({
+                "type":"object","properties":{"clipId":{"type":"integer","minimum":0},
+                    "takeIndex":{"type":"integer","minimum":0},"clear":{"type":"boolean"},
+                    "start":{"type":"number","minimum":0},"end":{"type":"number","minimum":0}},
+                "required":["clipId"],"additionalProperties":false
+            })json"),
+            editingState);
+
+        add("devices.probeParameter",
+            "WHAT A KNOB CAN DO: sample a parameter across its range and return the device's own "
+            "display text at each point (e.g. 0.0 -> '20 Hz' ... 1.0 -> '20 kHz', or every "
+            "choice), plus its current value and text",
+            OperationAccess::Read, &handlers::devicesProbeParameter, operationInputSchema(R"json({
+                "type":"object","properties":{
+                    "devicePath":{},
+                    "parameterIndex":{"type":"integer","minimum":0},
+                    "points":{"type":"integer","minimum":2,"maximum":201}
+                },"required":["devicePath","parameterIndex"],"additionalProperties":false
+            })json"),
+            parseSchema(R"json({"type":"object","properties":{
+                "deviceName":{"type":"string"},"parameterIndex":{"type":"integer"},"name":{"type":"string"},
+                "unit":{"type":"string"},"group":{"type":"string"},"minValue":{"type":"number"},
+                "maxValue":{"type":"number"},"currentValue":{"type":"number"},"currentText":{"type":"string"},
+                "choices":{"type":"array","items":{"type":"string"}},"distinctTexts":{"type":"integer"},
+                "textReliable":{"type":"boolean"},"note":{"type":"string"},
+                "samples":{"type":"array","minItems":2,"maxItems":201,"items":{"type":"object","properties":{
+                    "normalized":{"type":"number"},"value":{"type":"number"},"text":{"type":"string"}},
+                    "required":["normalized","value","text"],"additionalProperties":false}}
+            },"required":["deviceName","parameterIndex","name","unit","group","minValue","maxValue","currentValue",
+                "currentText","choices","distinctTexts","textReliable","samples"],"additionalProperties":false})json"));
+        operations_.back().inputSchema["properties"].getDynamicObject()->setProperty(
+            "devicePath", devicePathSchema());
+        auto parameterTextResult = deviceParameterSchema().clone();
+        setSchemaProperty(parameterTextResult, "targetValueText",
+                          parseSchema(R"json({"type":"string",
+            "description":"Display text for the selected target."})json"));
+        setSchemaProperty(parameterTextResult, "writePending",
+                          parseSchema(R"json({"type":"boolean",
+            "description":"The current display still differs from the selected target; poll devices.listParameters to confirm."})json"));
+        parameterTextResult["required"].getArray()->add("targetValueText");
+        parameterTextResult["required"].getArray()->add("writePending");
+        add("devices.setParameterText",
+            "Set a parameter by what the device shows, e.g. '2.5 kHz', '-12 dB', 'Hall', '1/8 D'; "
+            "same rules as devices.setParameter. If writePending is true, poll "
+            "devices.listParameters for readback",
+            OperationAccess::Write, &handlers::devicesSetParameterText,
+            operationInputSchema(R"json({
+                "type":"object","properties":{
+                    "devicePath":{},
+                    "parameterIndex":{"type":"integer","minimum":0},
+                    "text":{"type":"string","minLength":1,"maxLength":200}
+                },"required":["devicePath","parameterIndex","text"],"additionalProperties":false
+            })json"),
+            parameterTextResult);
+        operations_.back().inputSchema["properties"].getDynamicObject()->setProperty(
+            "devicePath", devicePathSchema());
+
+        add("audio.analyze",
+            "MEASURE AUDIO for an audio clip's source media (clip gain and linear fades applied "
+            "unless raw) or an audio file: integrated / short-term max / momentary max "
+            "LUFS, loudness range, short-term loudness over time, sample and true peak, RMS, "
+            "crest factor, clipped samples, DC offset, stereo correlation and width, tonal bands "
+            "and 1/3-octave spectrum, silences, transient density, and streaming-platform targets. "
+            "Pass clipId (optional startBeat/endBeat), file, or your completed engine.renderRange "
+            "renderJobId (optional startSeconds/endSeconds for file and render)",
+            OperationAccess::Read, &handlers::audioAnalyze,
+            withSource(R"json("silenceThresholdDb":{"type":"number","minimum":-120,"maximum":0},
+                              "minSilenceSeconds":{"type":"number","minimum":0.05,"maximum":60})json"),
+            audioAnalysisSchema(true));
+        auto waveform = parseSchema(R"json({"type":"object","properties":{
+            "durationSeconds":{"type":"number"},"buckets":{"type":"integer","minimum":8,"maximum":2000},
+            "bucketSeconds":{"type":"number"},"peakDb":{"type":"array","items":{"type":"number"}},
+            "rmsDb":{"type":"array","items":{"type":"number"}}
+        },"required":["source","durationSeconds","buckets","bucketSeconds","peakDb","rmsDb","start","end"],
+        "additionalProperties":false})json");
+        const auto position = analysisPositionSchema();
+        const auto source = analysisSourceSchema();
+        const auto image = analysisImageSchema();
+        setSchemaProperty(waveform, "source", source);
+        setSchemaProperty(waveform, "start", position);
+        setSchemaProperty(waveform, "end", position);
+        setSchemaProperty(waveform, "image", image);
+        add("audio.waveform",
+            "SEE THE AUDIO: a waveform image (PNG, bar lines and markers drawn in, red where it "
+            "clips) plus per-bucket peak and RMS dB, for a clip or a file",
+            OperationAccess::Read, &handlers::audioWaveform,
+            withSource(imageProperties +
+                       R"json(,"buckets":{"type":"integer","minimum":8,"maximum":2000},
+                              "image":{"type":"boolean"})json"),
+            waveform);
+        auto spectrogram = parseSchema(R"json({"type":"object","properties":{
+            "durationSeconds":{"type":"number"},"spectralCentroidHz":{"type":"number"},
+            "thirdOctaveHz":{"type":"array","items":{"type":"number"}},
+            "thirdOctaveDb":{"type":"array","items":{"type":"number"}}
+        },"required":["source","durationSeconds","spectralCentroidHz","thirdOctaveHz","thirdOctaveDb","image"],
+        "additionalProperties":false})json");
+        setSchemaProperty(spectrogram, "source", source);
+        setSchemaProperty(spectrogram, "image", image);
+        add("audio.spectrogram",
+            "SEE THE FREQUENCIES: a log-frequency spectrogram image (PNG) over time plus the "
+            "average "
+            "1/3-octave spectrum, for a clip or a file",
+            OperationAccess::Read, &handlers::audioSpectrogram, withSource(imageProperties),
+            spectrogram);
+        auto transients = parseSchema(R"json({"type":"object","properties":{
+            "count":{"type":"integer"},"truncated":{"type":"boolean"},
+            "onsets":{"type":"array","maxItems":2000,"items":{"type":"object","properties":{
+                "seconds":{"type":"number"},"beat":{"type":"number"},"bar":{"type":"string"},
+                "strength":{"type":"number"},"peakDb":{"type":"number"},"offsetMs":{"type":"number"},
+                "nearestGridBeat":{"type":"number"},"nearestGridBar":{"type":"string"}
+            },"required":["seconds","strength","peakDb"],"additionalProperties":false}},
+            "timing":{"type":"object","properties":{
+                "gridBeats":{"type":"number"},"meanOffsetMs":{"type":"number"},"medianAbsOffsetMs":{"type":"number"},
+                "maxAbsOffsetMs":{"type":"number"},"percentWithin5ms":{"type":"number"},"percentWithin10ms":{"type":"number"},
+                "percentWithin20ms":{"type":"number"},"tendency":{"type":"string"}
+            },"required":["gridBeats","meanOffsetMs","medianAbsOffsetMs","maxAbsOffsetMs","percentWithin5ms",
+                "percentWithin10ms","percentWithin20ms","tendency"],"additionalProperties":false},
+            "alignmentPreview":{"type":"object","properties":{
+                "applicable":{"type":"boolean"},"reason":{"type":"string"},"adjustedAttackCount":{"type":"integer"},
+                "replaceWarpMarkersArguments":{"type":"object"}
+            },"required":["applicable"],"additionalProperties":false}
+        },"required":["source","count","onsets","truncated"],"additionalProperties":false})json");
+        setSchemaProperty(transients, "source", source);
+        add("audio.transients",
+            "Find attacks (onsets) in a clip or file; for a clip each onset gets its bar.beat.tick "
+            "and its offset in ms from the nearest grid line (gridBeats, default 0.25 = 1/16), "
+            "with "
+            "a timing summary: is the playing early, late or tight",
+            OperationAccess::Read, &handlers::audioTransients,
+            withSource(R"json("sensitivity":{"type":"number","minimum":0,"maximum":1},
+                              "minIntervalSeconds":{"type":"number","minimum":0.01,"maximum":2},
+                              "gridBeats":{"type":"number","minimum":0,"maximum":16},
+                              "alignmentPreview":{"type":"boolean"},
+                              "maxAlignmentMs":{"type":"number","minimum":2,"maximum":200},
+                              "limit":{"type":"integer","minimum":1,"maximum":2000})json"),
+            transients);
+        {
+            const auto sourceObject = juce::String(R"json({"type":"object","properties":{)json") +
+                                      sourceProperties +
+                                      R"json(},"additionalProperties":false})json";
+            const auto compareInput =
+                juce::String(R"json({"type":"object","properties":{"a":)json") + sourceObject +
+                R"json(,"b":)json" + sourceObject +
+                R"json(},"required":["a","b"],"additionalProperties":false})json";
+            auto compare = parseSchema(
+                R"json({"type":"object","properties":{"aMinusB":{"type":"object","properties":{
+                "integratedLufs":{"type":"number"},"shortTermMaxLufs":{"type":"number"},"loudnessRangeLu":{"type":"number"},
+                "truePeakDbtp":{"type":["number","null"]},"crestFactorDb":{"type":"number"},"width":{"type":"number"},
+                "spectralCentroidHz":{"type":"number"},"loudnessMatchValid":{"type":"boolean"},
+                "thirdOctaveLoudnessMatched":{"type":"array","items":{"type":"object","properties":{
+                    "hz":{"type":"number"},"deltaDbLoudnessMatched":{"type":"number"}},
+                    "required":["hz","deltaDbLoudnessMatched"],"additionalProperties":false}}
+            },"required":["integratedLufs","shortTermMaxLufs","loudnessRangeLu","truePeakDbtp","crestFactorDb","width",
+                "spectralCentroidHz","loudnessMatchValid","thirdOctaveLoudnessMatched"],"additionalProperties":false}},
+            "required":["a","b","aMinusB"],"additionalProperties":false})json");
+            const auto measures = audioAnalysisSchema(false);
+            setSchemaProperty(compare, "a", measures);
+            setSchemaProperty(compare, "b", measures);
+            add("audio.compare",
+                "Compare two clips or files (mix vs reference, before vs after): loudness, peak, "
+                "range, width and a loudness-matched 1/3-octave difference (a minus b)",
+                OperationAccess::Read, &handlers::audioCompare,
+                operationInputSchema(compareInput.toRawUTF8()), compare);
+        }
+        add("mix.analyze",
+            "Offline mix analysis as a job (poll jobs.get): per-track integrated/short-term LUFS, "
+            "sample and true peak, PLR/PSR, width, correlation, tonal bands and insert chain, "
+            "frequency masking between tracks, loudness/brightness over time, master vs streaming "
+            "targets. depth deep renders each track (default), shallow only the master; range "
+            "whole or loop. Stops playback while it renders",
+            OperationAccess::Control, &handlers::mixAnalyze, operationInputSchema(R"json({
+                "type":"object","properties":{
+                    "depth":{"type":"string","enum":["deep","shallow"]},
+                    "range":{"type":"string","enum":["whole","loop"]},
+                    "trackIds":{"type":"array","items":{"type":"integer","minimum":0},"maxItems":256},
+                    "segments":{"type":"integer","minimum":1,"maximum":64},
+                    "genre":{"type":"string","maxLength":80}
+                },"additionalProperties":false
+            })json"),
+            remoteJobSchema());
+        add("plugins.scanStatus",
+            "PLUGIN IMPORT STATUS: hosted formats, how many plugins are known, the folders "
+            "searched "
+            "(system and custom), plugins excluded after crashing or failing a scan, and the "
+            "progress and result of the last plugins.scan",
+            OperationAccess::Read, &handlers::pluginsScanStatus, emptyObjectSchema(), anyObject);
+        add("plugins.setSearchPaths",
+            "Set the extra folders scanned for VST3/LV2 plugins (absolute paths); append keeps the "
+            "ones already configured",
+            OperationAccess::Write, &handlers::pluginsSetSearchPaths, operationInputSchema(R"json({
+                "type":"object","properties":{
+                    "customPaths":{"type":"array","maxItems":64,
+                                   "items":{"type":"string","minLength":1,"maxLength":4096}},
+                    "append":{"type":"boolean"}
+                },"required":["customPaths"],"additionalProperties":false
+            })json"),
+            anyObject);
+        add("plugins.scan",
+            "Scan plug-in folders out of process. all and new preserve exclusions. retry scans "
+            "selected retryPaths from the exclusion list one at a time. Poll plugins.scanStatus, "
+            "then find them with devices.catalog",
+            OperationAccess::Control, &handlers::pluginsScan, operationInputSchema(R"json({
+                "type":"object","properties":{"mode":{"type":"string","enum":["all","new","retry"]},
+                                              "retryExcluded":{"type":"boolean"},
+                                              "retryPaths":{"type":"array","maxItems":32,
+                                                            "items":{"type":"string","maxLength":4096}}},
+                "additionalProperties":false
+            })json"),
+            anyObject);
+        add("edit.history",
+            "What undo and redo would do next (the user's history and the AI's alike)",
+            OperationAccess::Read, &handlers::editHistory, emptyObjectSchema(), anyObject);
+        const auto stepsInput = operationInputSchema(R"json({
+            "type":"object","properties":{"steps":{"type":"integer","minimum":1,"maximum":100}},
+            "additionalProperties":false
+        })json");
+        add("edit.undo", "Undo the last change(s), exactly like Ctrl+Z; returns what was undone",
+            OperationAccess::Write, &handlers::editUndo, stepsInput, anyObject);
+        add("edit.redo", "Redo what edit.undo took back", OperationAccess::Write,
+            &handlers::editRedo, stepsInput, anyObject);
+        add("audioDevice.get",
+            "THE AUDIO INTERFACE: what is open (interface, sample rate, buffer, latency, xruns), "
+            "the chosen inputs/outputs and channel names, and every backend (ASIO, WASAPI...) with "
+            "its interfaces, so a recording can be set up",
+            OperationAccess::Read, &handlers::audioDeviceGet, emptyObjectSchema(), anyObject);
+        add("audioDevice.set",
+            "Choose the audio interface like Settings > Audio: backend, input/output interface, "
+            "sample rate, buffer size and the input/output channels to open (0-based). Fields left "
+            "out stay as they are",
+            OperationAccess::Write, &handlers::audioDeviceSet, operationInputSchema(R"json({
+                "type":"object","properties":{
+                    "backend":{"type":"string","maxLength":200},
+                    "inputInterface":{"type":"string","maxLength":400},
+                    "outputInterface":{"type":"string","maxLength":400},
+                    "sampleRate":{"type":"number","minimum":0,"maximum":768000},
+                    "bufferSize":{"type":"integer","minimum":0,"maximum":16384},
+                    "inputChannels":{"type":"array","maxItems":256,"items":{"type":"integer","minimum":0}},
+                    "outputChannels":{"type":"array","maxItems":256,"items":{"type":"integer","minimum":0}}
+                },"additionalProperties":false
+            })json"),
+            anyObject);
+    }
+
+    // -----------------------------------------------------------------------
+    // Musical listening (remote_listening_handlers.cpp): pitch, tempo, key - all jobs.
+    // -----------------------------------------------------------------------
+    {
+        const juce::String source = R"json(
+            "clipId":{"type":"integer","minimum":0},
+            "file":{"type":"string","minLength":1,"maxLength":4096},
+            "startBeat":{"type":"number","minimum":0},
+            "endBeat":{"type":"number","minimum":0},
+            "startSeconds":{"type":"number","minimum":0},
+            "endSeconds":{"type":"number","minimum":0})json";
+        const auto input = [&](const juce::String& extra) {
+            const auto json = juce::String(R"json({"type":"object","properties":{)json") + source +
+                              (extra.isNotEmpty() ? "," + extra : juce::String()) +
+                              R"json(},"additionalProperties":false})json";
+            return operationInputSchema(json.toRawUTF8());
+        };
+        add("audio.pitch",
+            "LISTEN TO A LINE: the notes of a monophonic vocal, bass or guitar part in a clip or "
+            "file, "
+            "each with its position (bar.beat.tick), note name and how many cents sharp or flat it "
+            "is, "
+            "plus a tuning summary (mean offset, share within 10/25 cents, most out-of-tune "
+            "notes). "
+            "Runs as a job: poll jobs.get",
+            OperationAccess::Read, &handlers::audioPitch,
+            input(R"json("instrument":{"type":"string","enum":["auto","voice","bass","guitar"]},
+                         "referenceHz":{"type":"number","minimum":400,"maximum":480},
+                         "limit":{"type":"integer","minimum":1,"maximum":300})json"),
+            remoteJobSchema());
+        add("audio.tempo",
+            "FIND THE TEMPO of a clip or file (with alternative readings), and for a clip how its "
+            "beat "
+            "sits against the project grid: same tempo or not, and how many ms early or late. Runs "
+            "as "
+            "a job: poll jobs.get",
+            OperationAccess::Read, &handlers::audioTempo,
+            input(R"json("minBpm":{"type":"number","minimum":30,"maximum":300},
+                         "maxBpm":{"type":"number","minimum":40,"maximum":400})json"),
+            remoteJobSchema());
+        add("audio.key",
+            "FIND THE KEY of a clip or file: best key with confidence, the next candidates, and "
+            "the "
+            "pitch-class profile. Runs as a job: poll jobs.get",
+            OperationAccess::Read, &handlers::audioKey, input({}), remoteJobSchema());
     }
 
     // -----------------------------------------------------------------------

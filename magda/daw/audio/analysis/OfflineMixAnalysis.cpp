@@ -10,27 +10,41 @@
 #include <memory>
 #include <ranges>
 
-#include "../../core/RangesHelpers.hpp"
 #include "../../core/StringTable.hpp"
 #include "../../core/TrackManager.hpp"
 #include "../../core/UserAlert.hpp"
 #include "../../engine/AudioEngine.hpp"
+#include "../../project/ProjectManager.hpp"
 #include "MixAnalysisInput.hpp"
 
 namespace magda::daw::audio {
 
 namespace {
 
-// Load an audio file into an in-memory buffer. Returns false on read failure.
+/// One analysis at a time: two would each hold an offline render session on the same edit.
+std::atomic_bool offlineAnalysisRunning = false;
+/// Every buffer of one analysis together, in samples (512 MB of floats).
+constexpr auto kMixSampleBudget = static_cast<juce::int64>(128) * 1024 * 1024;
+
+// Load a mono or stereo file into memory, within @p remainingSamples; the budget reads 0 once
+// spent.
 bool loadAudio(juce::AudioFormatManager& fm, const juce::File& file, juce::AudioBuffer<float>& out,
-               double& sampleRateOut) {
+               double& sampleRateOut, juce::int64& remainingSamples) {
     std::unique_ptr<juce::AudioFormatReader> reader(fm.createReaderFor(file.createInputStream()));
-    if (reader == nullptr || reader->lengthInSamples <= 0)
+    if (reader == nullptr || reader->lengthInSamples <= 0 || reader->numChannels == 0 ||
+        reader->numChannels > 2)
         return false;
+    if (reader->lengthInSamples > remainingSamples / reader->numChannels) {
+        remainingSamples = 0;
+        return false;
+    }
     sampleRateOut = reader->sampleRate;
     out.setSize(static_cast<int>(reader->numChannels), static_cast<int>(reader->lengthInSamples),
                 false, true, false);
-    reader->read(&out, 0, static_cast<int>(reader->lengthInSamples), 0, true, true);
+    if (!reader->read(&out, 0, static_cast<int>(reader->lengthInSamples), 0, true,
+                      reader->numChannels == 2))
+        return false;
+    remainingSamples -= reader->lengthInSamples * reader->numChannels;
     return true;
 }
 
@@ -116,8 +130,13 @@ class MessageThreadRenderSession {
     }
 
     bool open() {
-        return runOnMessageThreadBlocking(
-                   [this]() { session_ = engine_.createOfflineRenderSession(false); }) &&
+        return runOnMessageThreadBlocking([this] {
+                   if (!engine_.hasActiveEdit() || engine_.isRecording())
+                       return;
+                   projectGeneration_ = ProjectManager::getInstance().getProjectGeneration();
+                   resumePlayback_ = engine_.isPlaying();
+                   session_ = engine_.createOfflineRenderSession(false);
+               }) &&
                session_ != nullptr;
     }
 
@@ -132,13 +151,21 @@ class MessageThreadRenderSession {
     void close() {
         if (!session_)
             return;
-        if (!runOnMessageThreadBlocking([this]() { session_.reset(); }))
+        // The render session stopped playback; it resumes unless the project changed meanwhile.
+        if (!runOnMessageThreadBlocking([this] {
+                session_.reset();
+                if (resumePlayback_ && engine_.hasActiveEdit() &&
+                    ProjectManager::getInstance().getProjectGeneration() == projectGeneration_)
+                    engine_.play();
+            }))
             session_.reset();
     }
 
   private:
     AudioEngine& engine_;
     std::unique_ptr<OfflineRenderSession> session_;
+    std::uint64_t projectGeneration_ = 0;
+    bool resumePlayback_ = false;
 };
 
 // Run one offline render pass to outFile, blocking until done.
@@ -186,6 +213,7 @@ class AnalysisJob : public juce::Thread {
 
         // Restore + deliver + self-destruct on the message thread.
         juce::MessageManager::callAsync([this, result = std::move(result)]() mutable {
+            offlineAnalysisRunning.store(false);
             if (onComplete_)
                 onComplete_(std::move(result));
             delete this;
@@ -207,13 +235,45 @@ class AnalysisJob : public juce::Thread {
 
         const double sampleRate = request_.sampleRate;
 
-        BeatRange musicalRange{{0.0}, {engine_.getEditLengthBeats().value}};
-        if (request_.beats) {
-            musicalRange = *request_.beats;
-        } else if (request_.range == OfflineMixAnalysis::RangeMode::LoopRange) {
-            const auto loop = engine_.getLoopRegionBeats();
-            if (loop.isValid())
-                musicalRange = loop;
+        // The model is the message thread's: the range and the tracks are read there, once.
+        struct Track {
+            TrackId id;
+            juce::String name;
+            std::string role;
+            std::vector<std::string> chain;
+        };
+        const bool deep = request_.depth == OfflineMixAnalysis::Depth::Deep;
+        BeatRange musicalRange;
+        std::vector<Track> tracks;
+        if (!runOnMessageThreadBlocking([&] {
+                musicalRange = {{0.0}, {engine_.getEditLengthBeats().value}};
+                if (request_.beats) {
+                    musicalRange = *request_.beats;
+                } else if (request_.range == OfflineMixAnalysis::RangeMode::LoopRange) {
+                    const auto loop = engine_.getLoopRegionBeats();
+                    if (loop.isValid())
+                        musicalRange = loop;
+                }
+                if (!deep)
+                    return;
+                auto& manager = TrackManager::getInstance();
+                const auto capture = [&](const TrackInfo& track) {
+                    tracks.push_back({track.id, track.name, manager.getMixRole(track.id),
+                                      manager.getChainSummary(track.id)});
+                };
+                if (request_.trackSet.empty()) {
+                    for (const auto& track : manager.getTracks())
+                        if (traitsOf(track.type).isRendered)
+                            capture(track);
+                } else {
+                    for (const auto id : request_.trackSet)
+                        if (const auto* track = manager.getTrack(id))
+                            capture(*track);
+                }
+            })) {
+            err.hasError = true;
+            err.error = "Could not read the mix analysis range.";
+            return err;
         }
 
         OfflineRenderRequest base;
@@ -235,29 +295,10 @@ class AnalysisJob : public juce::Thread {
         juce::AudioFormatManager fm;
         fm.registerBasicFormats();
 
-        const bool deep = request_.depth == OfflineMixAnalysis::Depth::Deep;
-
-        // Resolve the track set up front (Deep) so the total pass count -- and
-        // therefore the progress estimate -- is known before rendering starts:
-        // one master pass plus one pass per track.
-        const auto isAnalysable = [](const TrackInfo& track) {
-            return traitsOf(track.type).isRendered;
-        };
-        const auto stillExists = [](TrackId id) {
-            return TrackManager::getInstance().getTrack(id) != nullptr;
-        };
-
-        std::vector<TrackId> trackIds;
-        if (deep) {
-            const auto& tracks = TrackManager::getInstance().getTracks();
-            trackIds = request_.trackSet.empty()
-                           ? tracks | std::views::filter(isAnalysable) |
-                                 std::views::transform(&TrackInfo::id) |
-                                 toStd<std::vector<TrackId>>()
-                           : request_.trackSet | std::views::filter(stillExists) |
-                                 toStd<std::vector<TrackId>>();
-        }
-        const int totalPasses = deep ? 1 + static_cast<int>(trackIds.size()) : 1;
+        const int totalPasses = 1 + static_cast<int>(tracks.size());
+        auto remainingSamples = kMixSampleBudget;
+        const auto tooLarge = "The audio exceeds the analysis memory limit. Use a shorter range or "
+                              "fewer tracks.";
 
         // Progress + ETA across all passes. Each pass reports its own 0..1 render
         // progress; we fold that into an overall fraction and extrapolate the time
@@ -305,11 +346,11 @@ class AnalysisJob : public juce::Thread {
 
         juce::AudioBuffer<float> masterBuf;
         double masterSr = sampleRate;
-        const bool masterOk = loadAudio(fm, masterFile, masterBuf, masterSr);
+        const bool masterOk = loadAudio(fm, masterFile, masterBuf, masterSr, remainingSamples);
         masterFile.deleteFile();
         if (!masterOk) {
             err.hasError = true;
-            err.error = "Could not read the rendered mix.";
+            err.error = remainingSamples == 0 ? tooLarge : "Could not read the rendered mix.";
             return err;
         }
 
@@ -325,12 +366,12 @@ class AnalysisJob : public juce::Thread {
             // pointers stable as the vector grows.
             std::vector<std::unique_ptr<juce::AudioBuffer<float>>> stemBufs;
             std::vector<MixAnalysisInput::Source> sources;
-            std::vector<magda::TrackId> sourceTrackIds;  // aligned with sources for post-build tags
-            stemBufs.reserve(trackIds.size());
-            sources.reserve(trackIds.size());
-            sourceTrackIds.reserve(trackIds.size());
+            std::vector<const Track*> measuredTracks;  // aligned with sources for post-build tags
+            stemBufs.reserve(tracks.size());
+            sources.reserve(tracks.size());
+            measuredTracks.reserve(tracks.size());
 
-            const int total = static_cast<int>(trackIds.size());
+            const int total = static_cast<int>(tracks.size());
             int skipped = 0;
             for (int i = 0; i < total; ++i) {
                 if (cancel_->load()) {
@@ -338,23 +379,18 @@ class AnalysisJob : public juce::Thread {
                     err.error = "Cancelled.";
                     return err;
                 }
-                const auto trackId = trackIds[static_cast<size_t>(i)];
-                const auto* track = TrackManager::getInstance().getTrack(trackId);
-                if (track == nullptr) {
-                    ++skipped;
-                    continue;
-                }
+                const auto& track = tracks[static_cast<size_t>(i)];
                 passesDone = 1 + i;  // master pass + tracks finished so far
 
                 // Name the current pass so the user sees track-by-track progress.
                 // Reset lastPct so the new label posts immediately (not throttled).
-                phaseLabel = "Rendering: " + track->name + "  (" + juce::String(i + 1) + "/" +
+                phaseLabel = "Rendering: " + track.name + "  (" + juce::String(i + 1) + "/" +
                              juce::String(total) + ")";
                 lastPct = -1.0;
 
                 auto stemFile = tempDir.getNonexistentChildFile("magda_mix_stem", ".wav");
                 // Stems are pre-master (useMasterPlugins=false) so each is comparable.
-                if (!renderPass(renderSession, base, stemFile, trackId, false, *cancel_,
+                if (!renderPass(renderSession, base, stemFile, track.id, false, *cancel_,
                                 reportProgress)) {
                     stemFile.deleteFile();
                     ++skipped;
@@ -363,19 +399,24 @@ class AnalysisJob : public juce::Thread {
 
                 auto buf = std::make_unique<juce::AudioBuffer<float>>();
                 double stemSr = sampleRate;
-                const bool ok = loadAudio(fm, stemFile, *buf, stemSr);
+                const bool ok = loadAudio(fm, stemFile, *buf, stemSr, remainingSamples);
                 stemFile.deleteFile();
                 if (!ok) {
+                    if (remainingSamples == 0) {
+                        err.hasError = true;
+                        err.error = tooLarge;
+                        return err;
+                    }
                     ++skipped;
                     continue;
                 }
 
                 MixAnalysisInput::Source src;
-                src.name = track->name;
+                src.name = track.name;
                 src.audio = buf.get();
                 stemBufs.push_back(std::move(buf));
                 sources.push_back(std::move(src));
-                sourceTrackIds.push_back(trackId);
+                measuredTracks.push_back(&track);
             }
 
             if (sources.empty()) {
@@ -389,15 +430,11 @@ class AnalysisJob : public juce::Thread {
             opts.numSegments = request_.numSegments;
             measurements = MixAnalysisInput::build(masterSr, sources, &masterBuf, {}, opts);
 
-            // Annotate each track with its type (audio/MIDI) + effect chain. build()
-            // preserves source order, so measurements.tracks[i] matches sourceTrackIds[i].
-            auto& tmgr = magda::TrackManager::getInstance();
-            for (auto&& [measured, tid] : std::views::zip(measurements.tracks, sourceTrackIds)) {
-                if (tid == magda::INVALID_TRACK_ID)
-                    continue;
-                measured.trackId = tid;
-                measured.role = tmgr.getMixRole(tid);
-                measured.chain = tmgr.getChainSummary(tid);
+            // build() preserves source order, so measurements.tracks[i] is measuredTracks[i].
+            for (auto&& [measured, track] : std::views::zip(measurements.tracks, measuredTracks)) {
+                measured.trackId = track->id;
+                measured.role = track->role;
+                measured.chain = track->chain;
             }
 
             if (skipped > 0)
@@ -413,10 +450,13 @@ class AnalysisJob : public juce::Thread {
             postProgress("Measuring reference: " + file.getFileName());
             juce::AudioBuffer<float> refBuf;
             double refSr = 0.0;
-            if (!loadAudio(fm, file, refBuf, refSr)) {
+            if (!loadAudio(fm, file, refBuf, refSr, remainingSamples)) {
                 err.hasError = true;
-                err.error =
-                    ("Could not read the reference " + file.getFullPathName()).toStdString();
+                err.error = remainingSamples == 0
+                                ? std::string(tooLarge)
+                                : ("Could not read the reference " + file.getFullPathName() +
+                                   " (mono or stereo audio)")
+                                      .toStdString();
                 return err;
             }
             measurements.references.push_back(MixAnalysisInput::fingerprint(
@@ -463,14 +503,33 @@ OfflineMixAnalysis::CancelToken OfflineMixAnalysis::start(AudioEngine& engine, R
             onComplete(std::move(r));
         return nullptr;
     }
+    if (engine.isRecording()) {
+        if (onComplete)
+            onComplete({.hasError = true, .error = "Stop recording before running mix analysis."});
+        return nullptr;
+    }
+    if (offlineAnalysisRunning.exchange(true)) {
+        if (onComplete)
+            onComplete({.hasError = true, .error = "A mix analysis is already running."});
+        return nullptr;
+    }
 
     if (cancel == nullptr)
         cancel = std::make_shared<std::atomic<bool>>(false);
-    // Self-owning: deletes itself on the message thread when the work completes.
-    [[maybe_unused]] auto* job =
-        new AnalysisJob(engine, std::move(request), std::move(onProgress), std::move(onComplete),
-                        std::move(onMeasured), cancel);
+    try {
+        // Self-owning: deletes itself on the message thread when the work completes.
+        [[maybe_unused]] auto* job =
+            new AnalysisJob(engine, std::move(request), std::move(onProgress),
+                            std::move(onComplete), std::move(onMeasured), cancel);
+    } catch (...) {
+        offlineAnalysisRunning.store(false);
+        throw;
+    }
     return cancel;
+}
+
+bool OfflineMixAnalysis::isRunning() {
+    return offlineAnalysisRunning.load();
 }
 
 }  // namespace magda::daw::audio

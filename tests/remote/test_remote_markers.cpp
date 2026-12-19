@@ -68,6 +68,25 @@ TEST_CASE("Markers are read and written over the Remote API (#3490)", "[remote][
         api.undo_.commands.back()->undo();
         REQUIRE(api.project_.info.markers.size() == 2);
     }
+    SECTION("create takes a bar or seconds, and a marker reads back in bars and seconds") {
+        api.project_.info.tempo = 120.0;
+        api.project_.info.timeSignatureNumerator = 4;
+        api.project_.info.timeSignatureDenominator = 4;
+        const auto atBar =
+            run(service, "markers.create", object({{"bar", 3.5}, {"name", "Bridge"}}));
+        REQUIRE(atBar.ok);
+        REQUIRE(static_cast<double>(atBar.result["beat"]) == 10.0);
+        REQUIRE(atBar.result["bar"] == juce::var("3.3.000"));
+        REQUIRE(static_cast<double>(atBar.result["seconds"]) == 5.0);
+
+        const auto atSeconds = run(service, "markers.create", object({{"seconds", 6.0}}));
+        REQUIRE(atSeconds.ok);
+        REQUIRE(static_cast<double>(atSeconds.result["beat"]) == 12.0);
+
+        const auto none = run(service, "markers.create", object({{"name", "Nowhere"}}));
+        REQUIRE_FALSE(none.ok);
+        REQUIRE(none.error.code == ErrorCode::ValidationFailed);
+    }
     SECTION("create refuses a position another marker holds") {
         const auto response = run(service, "markers.create", object({{"beat", 32.0}}));
         REQUIRE_FALSE(response.ok);

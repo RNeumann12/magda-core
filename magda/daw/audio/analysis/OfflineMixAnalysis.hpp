@@ -103,6 +103,8 @@ class OfflineMixAnalysis {
     static CancelToken start(AudioEngine& engine, Request request, ProgressFn onProgress,
                              CompletionFn onComplete, MeasuredFn onMeasured = {},
                              CancelToken cancel = nullptr);
+    /// True from start() until the completion is delivered.
+    static bool isRunning();
 };
 
 }  // namespace daw::audio

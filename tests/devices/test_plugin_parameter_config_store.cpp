@@ -716,3 +716,19 @@ TEST_CASE("setParameterConfig overrides a parameter the hosted plugin's model do
     tm.setAudioEngine(nullptr);
     tm.clearAllTracks();
 }
+
+TEST_CASE("A mirrored hosted plugin keeps its own slot selections", "[param-config-store][ai]") {
+    TempDataDir temp;
+    const auto described = makeExternalDevice();
+    auto config = store::fromDevice(described);
+    config.entries[0].aiAgent = false;
+    REQUIRE(store::save(described.uniqueId, config));
+
+    // Freshly loaded or reloaded from a project: the model mirrors only addressed slots, so
+    // the opt-in the project saved by slot (or the API set) is the only record of it.
+    auto live = makeExternalDevice();
+    live.parameters.clear();
+    live.aiSoundDesignerParameters = {2};
+    REQUIRE(store::applyToDevice(live));
+    CHECK(live.aiSoundDesignerParameters == std::vector<int>{2});
+}

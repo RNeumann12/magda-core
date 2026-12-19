@@ -240,7 +240,8 @@ bool RemoteJobManager::reportProgress(const juce::String& id, double progress,
 
 bool RemoteJobManager::finish(const juce::String& id, RemoteJobState state, juce::var result,
                               std::optional<Error> error, Revision currentRevision,
-                              std::vector<RemoteJobArtifact> artifacts) {
+                              std::vector<RemoteJobArtifact> artifacts,
+                              std::optional<RenderMeasurementSource> renderMeasurement) {
     bool changed = false;
     {
         const std::scoped_lock lock(mutex_);
@@ -300,6 +301,8 @@ bool RemoteJobManager::finish(const juce::String& id, RemoteJobState state, juce
         if (found->dto.error)
             found->dto.error->details = found->dto.error->details.clone();
         found->dto.artifacts = std::move(artifacts);
+        if (state == RemoteJobState::Completed)
+            found->dto.renderMeasurement = std::move(renderMeasurement);
         found->cancel = {};
         found->terminalAt = std::chrono::steady_clock::now();
         pruneLocked();
@@ -311,9 +314,10 @@ bool RemoteJobManager::finish(const juce::String& id, RemoteJobState state, juce
 }
 
 bool RemoteJobManager::complete(const juce::String& id, juce::var result, Revision currentRevision,
-                                std::vector<RemoteJobArtifact> artifacts) {
+                                std::vector<RemoteJobArtifact> artifacts,
+                                std::optional<RenderMeasurementSource> renderMeasurement) {
     return finish(id, RemoteJobState::Completed, std::move(result), std::nullopt, currentRevision,
-                  std::move(artifacts));
+                  std::move(artifacts), std::move(renderMeasurement));
 }
 
 bool RemoteJobManager::fail(const juce::String& id, Error error, Revision currentRevision) {

@@ -155,15 +155,17 @@ class SessionView : public juce::Component,
     int getTotalTracksWidth() const;
     int getTrackIndexAtX(int x) const;
 
-    // The aux columns come last in visibleTrackIds_ and hold still beside the master
-    // while the rest scroll beneath them (#3228).
+    // Returns come last and pin beside the master only when the grid has enough room.
     static constexpr int PINNED_SPACER_WIDTH = 16;
     static constexpr int GROUP_STRIP_HEIGHT = 5;
+    int firstReturnIndex_ = 0;
     int firstPinnedIndex_ = 0;
     int scrollingAreaWidth_ = 0;  // Of the grid viewport, what is left of the pinned section
     bool isPinnedColumn(int trackIndex) const;
+    bool isReturnColumn(int trackIndex) const;
     int getScrollingTracksWidth() const;
     int getPinnedSectionWidth() const;
+    int getTrailingSectionWidth(int firstColumn) const;
     /** @brief Where a dragged header's section ends: its drop index for "after the last one". */
     int headerDragSectionEnd() const;
     /** @brief A strip in the group's colour over its children, in the gutter above the headers. */

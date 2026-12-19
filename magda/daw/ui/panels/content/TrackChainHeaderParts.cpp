@@ -40,6 +40,15 @@ void TrackTitleLabel::setTrack(int number, const juce::String& name) {
 
 void TrackTitleLabel::paint(juce::Graphics& g) {
     auto area = getLocalBounds();
+    const auto titleFont = FontManager::getInstance().getUIFontMedium(12.0f);
+    const juce::String title("Devices");
+    const int titleWidth = juce::GlyphArrangement::getStringWidthInt(titleFont, title);
+    if (area.getWidth() >= titleWidth + 85) {
+        g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_DIM));
+        g.setFont(titleFont);
+        g.drawText(title, area.removeFromLeft(titleWidth + 2), juce::Justification::centredLeft);
+        area.removeFromLeft(10);
+    }
     if (number_ > 0) {
         const auto numberFont = FontManager::getInstance().getMonoFont(12.0f).boldened();
         const auto text = juce::String(number_);

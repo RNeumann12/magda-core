@@ -28,6 +28,10 @@ PluginBrowserInfo entry(const juce::String& name, const juce::String& category,
 TEST_CASE("By Category files each entry under one of its fixed folders", "[browser][order]") {
     CHECK(categoryFolderFor(entry("Synth", "Instrument", "Synth")) == "Instrument");
     CHECK(categorySubfolderFor(entry("Synth", "Instrument", "Synth")) == "Synth");
+    CHECK(categorySubfolderFor(entry("Synth", "Instrument", "Instrument|Synth")) == "Synth");
+    CHECK(categorySubfolderFor(entry("EQ", "Effect", "Fx|EQ")) == "EQ");
+    CHECK(categorySubfolderFor(entry("EQ", "Effect", "Fx | Dynamics | Compressor")) ==
+          "Dynamics / Compressor");
     CHECK(categoryFolderFor(entry("Arp", "Effect", "MIDI")) == "MIDI FX");
     CHECK(categorySubfolderFor(entry("Arp", "Effect", "MIDI")).isEmpty());
     CHECK(categoryFolderFor(entry("Scope", "Effect", "Analysis")) == "Analyzer");

@@ -16,6 +16,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -303,6 +304,31 @@ std::string aliasToken(const std::string& surface) {
 // Numeric parsing helpers.
 // ---------------------------------------------------------------------------
 // _parse_number: first [+-]?\d+(?:\.\d+)? match, else 0.
+int parseTrackCount(const std::string& text) {
+    constexpr int maxTracks = 16;
+    constexpr std::array<std::string_view, 10> numberWords{"one", "two",   "three", "four", "five",
+                                                           "six", "seven", "eight", "nine", "ten"};
+    const auto lower = toLower(text);
+    const auto word = std::ranges::find(numberWords, std::string_view(lower));
+    if (word != numberWords.end())
+        return static_cast<int>(word - numberWords.begin()) + 1;
+    if (lower == "a couple" || lower == "a couple of")
+        return 2;
+    if (lower == "a few")
+        return 3;
+
+    const auto start = lower.find_first_of("0123456789");
+    if (start == std::string::npos)
+        return 1;
+    int count = 0;
+    for (auto i = start; i < lower.size() && lower[i] >= '0' && lower[i] <= '9'; ++i) {
+        count = count * 10 + lower[i] - '0';
+        if (count >= maxTracks)
+            return maxTracks;
+    }
+    return count;
+}
+
 double parseNumber(const std::string& text) {
     size_t i = 0, n = text.size();
     while (i < n) {
@@ -635,6 +661,10 @@ double valueOrFirstNumber(const Spans& s, const std::vector<std::string>& tokens
 
 }  // namespace
 
+std::vector<std::string> CommandModel::tokenizeInput(const std::string& text) {
+    return tokenize(expandAliasBrackets(text));
+}
+
 // ---------------------------------------------------------------------------
 CommandModel::CommandModel() {
     for (int i = 0; i < d::kVocabSize; ++i)
@@ -647,7 +677,7 @@ CommandModel::Prediction CommandModel::predict(const std::string& text) const {
     static_assert(d::kMaxLen <= 64, "Command model token buffer is too small");
 
     Prediction out;
-    auto toks = tokenize(expandAliasBrackets(text));
+    auto toks = tokenizeInput(text);
     if (static_cast<int>(toks.size()) > d::kMaxLen)
         toks.resize(d::kMaxLen);
     const int L = static_cast<int>(toks.size());
@@ -783,11 +813,7 @@ std::string CommandModel::renderPrediction(const Prediction& p) {
         // "create 3 tracks" — the model emits one intent and the count rides
         // in a COUNT slot; the repetition happens here. Capped, since a large
         // number is far more likely a typo than an intention.
-        int repeat = 1;
-        if (s.has("COUNT")) {
-            const int n = static_cast<int>(std::lround(parseNumber(s.first("COUNT"))));
-            repeat = std::clamp(n, 1, 16);
-        }
+        const int repeat = s.has("COUNT") ? parseTrackCount(s.first("COUNT")) : 1;
         std::vector<std::string> plugs;
         for (const auto& pl : s.list("PLUGIN"))
             plugs.push_back(aliasToken(pl));

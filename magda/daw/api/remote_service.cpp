@@ -13,12 +13,23 @@
 #include "magda_api.hpp"
 #include "remote_diagnostics.hpp"
 #include "remote_engine_jobs.hpp"
+#include "remote_handlers.hpp"
 #include "remote_proposals.hpp"
 #include "remote_session_recordings.hpp"
 #include "undo_api.hpp"
 
 namespace magda::remote {
 namespace {
+
+struct AudioAnalysisWorker {
+    std::atomic_int pending{0};
+    juce::ThreadPool pool{1};
+};
+
+AudioAnalysisWorker& audioAnalysisWorker() {
+    static AudioAnalysisWorker worker;
+    return worker;
+}
 
 /**
  * Which subscription topics a committed operation invalidates.
@@ -306,8 +317,13 @@ void RemoteApiService::dispatch(const juce::String& operationName, const juce::v
     // below still has a way to complete the request.
     auto fallback = onComplete;
 
-    auto job = [state, operation, input, context, onComplete = std::move(onComplete)]() mutable {
+    const bool canDefer = juce::MessageManager::getInstanceWithoutCreating() != nullptr &&
+                          !juce::MessageManager::existsAndIsCurrentThread();
+    auto job = [state, operation, input, context, canDefer,
+                onComplete = std::move(onComplete)]() mutable {
         Response response;
+        std::function<HandlerResult()> work;
+        std::uint64_t revision = 0;
         {
             // The shared state, never a bare `this`, is what makes this safe.
             // The lock is held across the handler, so the service cannot be
@@ -321,8 +337,82 @@ void RemoteApiService::dispatch(const juce::String& operationName, const juce::v
                     Response::failure(ErrorCode::Cancelled, "request cancelled before execution",
                                       state->revisionAtRetirement);
             } else {
-                response = state->service->execute(*operation, input, context);
+                auto& service = *state->service;
+                revision = service.currentRevision();
+                try {
+                    const bool audioRequest = operation->name.startsWith("audio.");
+                    if (audioRequest && context.cancellation.stop_requested()) {
+                        response = Response::failure(ErrorCode::Cancelled,
+                                                     "audio analysis cancelled", revision);
+                    } else if (canDefer && audioRequest && !deadlinePassed(context)) {
+                        auto snapshotContext = context;
+                        snapshotContext.jobs = service.jobs_.get();
+                        work = handlers::prepareAudioWork(service.api_, operation->name, input,
+                                                          snapshotContext);
+                        if (!work)
+                            response = service.execute(*operation, input, context);
+                    } else {
+                        response = service.execute(*operation, input, context);
+                    }
+                } catch (...) {
+                    response = Response::failure(ErrorCode::InternalError,
+                                                 "failed to prepare request", revision);
+                }
             }
+        }
+        if (work) {
+            auto& worker = audioAnalysisWorker();
+            if (worker.pending.fetch_add(1) >= 2) {
+                worker.pending.fetch_sub(1);
+                onComplete(Response::failure(ErrorCode::Conflict,
+                                             "audio analysis is busy; retry shortly", revision));
+                return;
+            }
+            worker.pool.addJob([state, context, revision, work = std::move(work),
+                                done = std::move(onComplete), &worker]() mutable {
+                auto valid = [&] {
+                    const std::scoped_lock lock(state->mutex);
+                    return state->service != nullptr;
+                };
+                auto failure = [&](ErrorCode code, const juce::String& message) {
+                    return Response::failure(code, message, revision);
+                };
+                Response response;
+                try {
+                    if (context.cancellation.stop_requested()) {
+                        response = failure(ErrorCode::Cancelled, "audio analysis cancelled");
+                    } else if (deadlinePassed(context)) {
+                        response =
+                            failure(ErrorCode::Timeout, "deadline passed before audio analysis");
+                    } else if (!valid()) {
+                        response = failure(ErrorCode::Cancelled,
+                                           "request cancelled before audio analysis");
+                    } else {
+                        auto result = work();
+                        if (context.cancellation.stop_requested() || !valid())
+                            response = failure(ErrorCode::Cancelled,
+                                               "request cancelled during audio analysis");
+                        else if (deadlinePassed(context))
+                            response = failure(ErrorCode::Timeout,
+                                               "deadline passed during audio analysis");
+                        else
+                            response = result.failed()
+                                           ? Response::failure(*result.error, revision)
+                                           : Response::success(std::move(result.value), revision);
+                    }
+                } catch (...) {
+                    if (context.cancellation.stop_requested())
+                        response = failure(ErrorCode::Cancelled, "audio analysis cancelled");
+                    else if (deadlinePassed(context))
+                        response =
+                            failure(ErrorCode::Timeout, "deadline passed during audio analysis");
+                    else
+                        response = failure(ErrorCode::InternalError, "audio analysis failed");
+                }
+                worker.pending.fetch_sub(1);
+                done(std::move(response));
+            });
+            return;
         }
         // Deliberately outside the lock. A callback is free to shut the service
         // down, replace the project, or dispatch the next request — all of
@@ -336,8 +426,7 @@ void RemoteApiService::dispatch(const juce::String& operationName, const juce::v
     // event loop — where posting would queue work that nothing ever dispatches.
     // Execution is serialized by the state lock either way, so running inline
     // does not weaken the one-handler-at-a-time guarantee.
-    if (juce::MessageManager::existsAndIsCurrentThread() ||
-        juce::MessageManager::getInstanceWithoutCreating() == nullptr) {
+    if (!canDefer) {
         job();
         return;
     }

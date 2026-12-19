@@ -41,6 +41,21 @@ struct StagedProjectData {
     std::vector<ClipInfo> clips;
     std::vector<AutomationLaneInfo> automationLanes;
     std::vector<AutomationClipInfo> automationClips;
+    juce::StringArray importWarnings;
+    int unavailableImportedPlugins = 0;
+    /// The master's volume and pan come from the import too. A saved .mgd leaves them alone.
+    bool applyMasterMix = false;
+};
+
+/** @brief How a Waveform edit is read into a project. */
+struct WaveformImportOptions {
+    /// Leave out muted tracks, with everything inside them, and muted clips.
+    bool skipMuted = false;
+    /// The installed plug-ins, including the LV2 entries the catalogue hides behind a VST3 of
+    /// the same name. A Waveform plug-in becomes a device only when it matches one of these.
+    std::vector<DeviceInfo> knownPlugins;
+    /// A larger saved plug-in state is left out and the plug-in opens with its defaults.
+    std::size_t maxPluginStateBytes = 8 * 1024 * 1024;
 };
 
 /**
@@ -120,6 +135,10 @@ class ProjectSerializer {
     /** Worker-safe overload: creation settings were captured before the worker started. */
     static bool loadAndStage(const juce::File& file, StagedProjectData& outData,
                              const ProjectCreationSettings& creationSettings);
+
+    static bool loadWaveformAndStage(const juce::File& file, StagedProjectData& outData,
+                                     const ProjectCreationSettings& creationSettings,
+                                     const WaveformImportOptions& options = {});
 
     /**
      * @brief Export current project state to a .dawproject archive

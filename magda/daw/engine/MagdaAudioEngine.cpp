@@ -4,6 +4,8 @@
 #include "MagdaAudioEngine.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -18,6 +20,7 @@
 #include "../core/Config.hpp"
 #include "../core/DeviceStateCommands.hpp"
 #include "../core/GrooveStore.hpp"
+#include "../core/TempoUtils.hpp"
 #include "../core/TrackManager.hpp"
 #include "../core/UndoManager.hpp"  // complete type for the unique_ptr this forwards
 #include "../core/controllers/MidiLearnCoordinator.hpp"
@@ -82,12 +85,29 @@ MagdaAudioEngine::MagdaAudioEngine(AudioEngineOptions options) : headless_(optio
         .recording = [this] { return isRecording(); },
         .recordingBlocker = [this] { return host_->recordingBlocker().toStdString(); },
         .looping = [this] { return isLooping(); },
-        .positionBeats = [this] { return host_->positionBeats(); },
-        .beatsPerBar =
-            [this] {
-                int numerator = 4, denominator = 4;
-                getTimeSignature(numerator, denominator);
-                return numerator * 4.0 / denominator;
+        .positionBeats = [this] { return host_->requestedPositionBeats(); },
+        .beatsAtBarOffset =
+            [this](double beat, int deltaBars) {
+                if (deltaBars == 0)
+                    return beat;
+                const auto* map = tempoMap();
+                const auto source = map->barPositionAt(beat);
+                if (!source)
+                    return beat;
+                const int bar = source->bar + deltaBars;
+                if (bar < 0)
+                    return 0.0;
+                const auto start = map->barStartBeat(bar);
+                const auto end = map->barStartBeat(bar + 1);
+                const auto destination = start ? map->barPositionAt(*start) : std::nullopt;
+                if (!start || !end || !destination)
+                    return beat;
+                const double signatureBeat = destination->signatureBeatLength;
+                const double target = *start + source->beatInBar * signatureBeat;
+                if (target < *end)
+                    return target;
+                const double tick = signatureBeat / TICKS_PER_SIGNATURE_BEAT;
+                return *start + std::max(0.0, std::ceil((*end - *start) / tick) - 1.0) * tick;
             },
     });
 }
@@ -377,6 +397,10 @@ bool MagdaAudioEngine::isWaitingForPhase() const {
 }
 void MagdaAudioEngine::setTimeSignature(int numerator, int denominator) {
     host_->setTimeSignature(numerator, denominator);
+}
+
+void MagdaAudioEngine::setMeterChanges(const std::vector<ProjectMeterChange>& changes) {
+    host_->setMeterChanges(changes);
 }
 void MagdaAudioEngine::getTimeSignature(int& numerator, int& denominator) const {
     host_->getTimeSignature(numerator, denominator);

@@ -70,12 +70,21 @@ class IdentityRenderer final : public juce::ARAPlaybackRenderer {
     std::map<juce::ARAAudioSource*, std::unique_ptr<juce::ARAAudioSourceReader>> readers_;
 };
 
+/** @brief A modification with the one piece of state the fixture keeps: whether it was edited. */
+class IdentityModification final : public juce::ARAAudioModification {
+  public:
+    using juce::ARAAudioModification::ARAAudioModification;
+    bool edited = false;
+};
+
 /**
- * @brief Archives its sources' and modifications' persistent IDs, as the host's filter picks them.
+ * @brief Archives each modification's persistent ID, its source's, its edited mark, and how
+ * many restores the document has had.
  *
- * The render is a function of the source alone; the IDs are there so a host test can see its
- * own objects come back out of an archive. A restore fails on an archive it did not write, or
- * one naming a source the document does not hold, which is where a plugin's edits are lost.
+ * The render is a function of the source alone. The edited mark stands in for a plugin's edits:
+ * a host test writes it into an archive by hand, and it lives on only in a modification the
+ * archive was restored into. A restore fails on an archive it did not write, or on a held
+ * modification the archive names under another source, which is where a plugin's edits are lost.
  */
 class IdentityDocument final : public juce::ARADocumentControllerSpecialisation {
   public:
@@ -86,49 +95,64 @@ class IdentityDocument final : public juce::ARADocumentControllerSpecialisation 
         return new IdentityRenderer(getDocumentController());
     }
 
+    juce::ARAAudioModification* doCreateAudioModification(
+        juce::ARAAudioSource* source, ARA::ARAAudioModificationHostRef hostRef,
+        const juce::ARAAudioModification* clone) noexcept override {
+        auto* modification = new IdentityModification(source, hostRef, clone);
+        if (const auto* original = dynamic_cast<const IdentityModification*>(clone))
+            modification->edited = original->edited;
+        return modification;
+    }
+
     bool doRestoreObjectsFromStream(juce::ARAInputStream& input,
-                                    const juce::ARARestoreObjectsFilter*) noexcept override {
+                                    const juce::ARARestoreObjectsFilter* filter) noexcept override {
         if (input.readString() != kMagic)
             return false;
-        juce::StringArray held;
-        for (auto* source : getDocument()->getAudioSources())
-            held.add(source->getPersistentID());
-        const auto sources = input.readInt();
-        for (int i = 0; i < sources; ++i)
-            if (!held.contains(input.readString()))
-                return false;
+        ++restores_;
         const auto modifications = input.readInt();
-        for (int i = 0; i < modifications; ++i)
-            input.readString();
+        for (int i = 0; i < modifications && !input.failed(); ++i) {
+            const auto id = input.readString();
+            const auto source = input.readString();
+            const bool edited = input.readInt() != 0;
+            auto* modification =
+                filter->getAudioModificationToRestoreStateWithID<IdentityModification>(
+                    id.toRawUTF8());
+            if (modification == nullptr)
+                continue;
+            if (modification->getAudioSource()->getPersistentID() != source)
+                return false;
+            modification->edited = edited;
+        }
         return !input.failed();
     }
 
     bool doStoreObjectsToStream(juce::ARAOutputStream& output,
                                 const juce::ARAStoreObjectsFilter* filter) noexcept override {
-        juce::StringArray sources, modifications;
-        if (filter != nullptr) {
-            for (const auto* source : filter->getAudioSourcesToStore())
-                sources.add(source->getPersistentID());
+        // The host's filter picks what to store, as a real plugin follows it (#3708).
+        std::vector<const IdentityModification*> modifications;
+        if (filter != nullptr)
             for (const auto* modification : filter->getAudioModificationsToStore())
-                modifications.add(modification->getPersistentID());
-        } else
-            for (auto* source : getDocument()->getAudioSources()) {
-                sources.add(source->getPersistentID());
+                modifications.push_back(static_cast<const IdentityModification*>(modification));
+        else
+            for (auto* source : getDocument()->getAudioSources())
                 for (auto* modification : source->getAudioModifications())
-                    modifications.add(modification->getPersistentID());
-            }
+                    modifications.push_back(static_cast<const IdentityModification*>(modification));
 
         output.writeString(kMagic);
-        for (const auto* ids : {&sources, &modifications}) {
-            output.writeInt(ids->size());
-            for (const auto& id : *ids)
-                output.writeString(id);
+        output.writeInt(static_cast<int>(modifications.size()));
+        for (const auto* modification : modifications) {
+            output.writeString(modification->getPersistentID());
+            output.writeString(modification->getAudioSource()->getPersistentID());
+            output.writeInt(modification->edited ? 1 : 0);
         }
+        output.writeInt(restores_);
         return true;
     }
 
   private:
     static constexpr const char* kMagic = "magda-ara-identity";
+    /// How often the host restored into this document: an undo should not need to.
+    int restores_ = 0;
 };
 
 /** @brief A stereo effect whose only processing is its ARA renderer. */

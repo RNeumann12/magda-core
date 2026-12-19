@@ -21,4 +21,12 @@ TEST_CASE("Tests never address the real settings file", "[config][config-path]")
 
     REQUIRE(configFile != real);
     REQUIRE_FALSE(configFile.getFullPathName().isEmpty());
+
+    const auto scratch = configFile.getParentDirectory();
+    REQUIRE(scratch.isDirectory());
+    REQUIRE(juce::SystemStats::getEnvironmentVariable("TMPDIR", {}) == scratch.getFullPathName());
+#if JUCE_WINDOWS || JUCE_LINUX || JUCE_MAC
+    const auto juceTemp = juce::File::getSpecialLocation(juce::File::tempDirectory);
+    REQUIRE((juceTemp == scratch || juceTemp.isAChildOf(scratch)));
+#endif
 }

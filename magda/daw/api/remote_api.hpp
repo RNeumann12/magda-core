@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdint>
 #include <optional>
+#include <stop_token>
 #include <string_view>
 #include <vector>
 
@@ -484,6 +485,9 @@ struct DeviceParameterDto {
     bool aiAgentEnabled = false;
     /// On a write's reply only: the device has yet to report the value written (#3626).
     std::optional<bool> pending;
+    juce::String defaultText;  ///< The device's own display string for defaultValue.
+    juce::String group;
+    juce::String tooltip;
 
     bool operator==(const DeviceParameterDto&) const = default;
 };
@@ -803,6 +807,7 @@ struct RequestContext {
     /// Absolute deadline. Work still queued when it passes fails with Timeout
     /// rather than executing late.
     std::optional<std::chrono::steady_clock::time_point> deadline;
+    std::stop_token cancellation;
 };
 
 /// Who an undo step made by this caller is recorded under; empty means the user.

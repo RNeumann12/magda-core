@@ -72,6 +72,7 @@ class BottomPanel : public daw::ui::TabbedPanel,
 
     // Get the current content type being displayed
     daw::ui::PanelContentType getActiveContentType() const;
+    int getCompactDeviceDockHeight() const;
 
     // Callback for double-click on header — requests optimal panel height
     std::function<void()> onHeaderDoubleClick;

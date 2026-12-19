@@ -44,6 +44,9 @@ static_assert(kProjectMetadataFields.back().member == &ProjectMetadata::comment,
               "comment box; keep Comment last in kProjectMetadataFields.");
 constexpr size_t kMetaGridCount = kProjectMetadataFields.size() - 1;
 
+/// ProjectInfo::bounceChannels values, in combo order.
+constexpr std::array<const char*, 3> kBounceChannelWords{"auto", "mono", "stereo"};
+
 void setupFieldLabel(juce::Component& owner, juce::Label& label, const juce::String& text) {
     label.setText(text, juce::dontSendNotification);
     label.setFont(FontManager::getInstance().getUIFont(14.0f));
@@ -135,6 +138,7 @@ ProjectSettingsDialog::GeneralPage::GeneralPage() {
     setupFieldLabel(*this, sampleRateLabel_, tr("project_settings.sample_rate"));
     setupFieldLabel(*this, renderBitLabel_, tr("project_settings.render_bit_depth"));
     setupFieldLabel(*this, bounceBitLabel_, tr("project_settings.bounce_bit_depth"));
+    setupFieldLabel(*this, bounceChannelsLabel_, tr("project_settings.bounce_channels"));
 
     lengthSlider_.setSliderStyle(juce::Slider::IncDecButtons);
     // Total length is constrained to multiples of 16 bars.
@@ -149,10 +153,16 @@ ProjectSettingsDialog::GeneralPage::GeneralPage() {
     addAndMakeVisible(sampleRateCombo_);
     addAndMakeVisible(renderBitCombo_);
     addAndMakeVisible(bounceBitCombo_);
+
+    for (size_t i = 0; i < kBounceChannelWords.size(); ++i)
+        bounceChannelsCombo_.addItem(
+            tr("project_settings.bounce_channels." + juce::String(kBounceChannelWords[i])),
+            static_cast<int>(i) + 1);
+    addAndMakeVisible(bounceChannelsCombo_);
 }
 
 int ProjectSettingsDialog::GeneralPage::preferredHeight() {
-    return (kPagePad * 2) + (4 * (kRowH + kRowGap));
+    return (kPagePad * 2) + (5 * (kRowH + kRowGap));
 }
 
 void ProjectSettingsDialog::GeneralPage::load(const ProjectInfo& info) {
@@ -163,6 +173,12 @@ void ProjectSettingsDialog::GeneralPage::load(const ProjectInfo& info) {
                                   juce::dontSendNotification);
     bounceBitCombo_.setSelectedId(daw::ui::bitDepthItemId(info.bounceBitDepth),
                                   juce::dontSendNotification);
+
+    auto channelsId = 1;
+    for (size_t i = 0; i < kBounceChannelWords.size(); ++i)
+        if (info.bounceChannels == kBounceChannelWords[i])
+            channelsId = static_cast<int>(i) + 1;
+    bounceChannelsCombo_.setSelectedId(channelsId, juce::dontSendNotification);
 }
 
 void ProjectSettingsDialog::GeneralPage::apply(ProjectInfo& info) const {
@@ -170,6 +186,10 @@ void ProjectSettingsDialog::GeneralPage::apply(ProjectInfo& info) const {
     info.sampleRate = daw::ui::sampleRateForItemId(sampleRateCombo_.getSelectedId());
     info.renderBitDepth = daw::ui::bitDepthForItemId(renderBitCombo_.getSelectedId());
     info.bounceBitDepth = daw::ui::bitDepthForItemId(bounceBitCombo_.getSelectedId());
+
+    const auto channelsIndex = bounceChannelsCombo_.getSelectedId() - 1;
+    if (channelsIndex >= 0 && channelsIndex < static_cast<int>(kBounceChannelWords.size()))
+        info.bounceChannels = kBounceChannelWords[static_cast<size_t>(channelsIndex)];
 }
 
 void ProjectSettingsDialog::GeneralPage::resized() {
@@ -188,6 +208,7 @@ void ProjectSettingsDialog::GeneralPage::resized() {
     row(sampleRateLabel_, sampleRateCombo_);
     row(renderBitLabel_, renderBitCombo_);
     row(bounceBitLabel_, bounceBitCombo_);
+    row(bounceChannelsLabel_, bounceChannelsCombo_);
 }
 
 // ============================================================================

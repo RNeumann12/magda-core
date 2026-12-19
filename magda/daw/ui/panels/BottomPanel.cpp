@@ -35,6 +35,7 @@
 #include "core/MidiNoteCommands.hpp"
 #include "core/PluginPreferences.hpp"
 #include "core/SelectionManager.hpp"
+#include "core/StringTable.hpp"
 #include "core/TrackCommands.hpp"
 #include "core/UndoManager.hpp"
 #include "music/NotationSettings.hpp"
@@ -89,6 +90,8 @@ std::shared_ptr<daw::audio::MagdaDevice> chordEngineOn(TrackId trackId) {
 
 using edit_toolbar::styleButton;
 constexpr int kV1ToolbarHeight = edit_toolbar::kHeight;
+constexpr int kTwoRowToolbarWidth = 920;
+constexpr int kTwoRowDeviceToolbarWidth = 780;
 constexpr int kV1Button = edit_toolbar::kButton;
 // Loop and power glyphs are dense, so they sit smaller in their chips than outline icons.
 constexpr float kChipIconPadding = 8.5f;
@@ -146,9 +149,11 @@ class BottomPanel::HeaderBar : public juce::Component {
                        : ActiveTheme::getPanelBackgroundColour());
         g.fillAll();
         if (v1)
-            decor.paint(g, getHeight());
+            decor.paint(g);
         // Bottom border
         g.setColour(ActiveTheme::getBorderColour());
+        if (v1 && getHeight() == 2 * kV1ToolbarHeight)
+            g.fillRect(0, kV1ToolbarHeight, getWidth(), 1);
         g.fillRect(0, getHeight() - 1, getWidth(), 1);
     }
 
@@ -283,20 +288,24 @@ BottomPanel::BottomPanel() : TabbedPanel(daw::ui::PanelLocation::Bottom) {
     addChildComponent(headerBar_.get());
 
     // Create editor tab icon buttons (hidden by default)
-    pianoRollTab_ = std::make_unique<SvgButton>("PianoRollTab", BinaryData::mepianoroll_svg,
+    pianoRollTab_ = std::make_unique<SvgButton>("Piano Roll", BinaryData::mepianoroll_svg,
                                                 BinaryData::mepianoroll_svgSize);
     pianoRollTab_->setTooltip("Piano Roll");
     styleButton(*pianoRollTab_);
+    pianoRollTab_->setIconPadding(4.0f);
+    pianoRollTab_->setWantsKeyboardFocus(true);
     pianoRollTab_->onClick = [this]() {
         if (!updatingTabs_)
             onEditorTabChanged(0);
     };
     headerBar_->addChildComponent(pianoRollTab_.get());
 
-    drumGridTab_ = std::make_unique<SvgButton>("DrumGridTab", BinaryData::medrumgrid_svg,
+    drumGridTab_ = std::make_unique<SvgButton>("Drum Grid", BinaryData::medrumgrid_svg,
                                                BinaryData::medrumgrid_svgSize);
     drumGridTab_->setTooltip("Drum Grid");
     styleButton(*drumGridTab_);
+    drumGridTab_->setIconPadding(4.0f);
+    drumGridTab_->setWantsKeyboardFocus(true);
     drumGridTab_->onClick = [this]() {
         if (!updatingTabs_)
             onEditorTabChanged(1);
@@ -342,6 +351,7 @@ BottomPanel::BottomPanel() : TabbedPanel(daw::ui::PanelLocation::Bottom) {
     hideButton_->setOriginalColor(juce::Colour(0xFFB3B3B3));
     hideButton_->setNormalColor(ActiveTheme::DEVICE_ICON);
     hideButton_->setHoverColor(ActiveTheme::DEVICE_ICON_HOVER);
+    hideButton_->setWantsKeyboardFocus(true);
     hideButton_->onClick = [this] { setCollapsed(!isCollapsed()); };
     addAndMakeVisible(*hideButton_);
 
@@ -807,7 +817,7 @@ void BottomPanel::resized() {
 
     // Hide everything when collapsed
     if (isCollapsed()) {
-        placeHideButton(getLocalBounds().removeFromRight(kHideButtonSize + 16));
+        placeHideButton(getLocalBounds());
         audioPropsPanel_->setVisible(false);
         propsResizer_->setVisible(false);
         if (chordPanel_)
@@ -852,7 +862,8 @@ void BottomPanel::resized() {
 
         // The hide button keeps the header's far right; the rest lays out beside it.
         auto headerBounds = headerBar_->getLocalBounds();
-        placeHideButton(headerBounds.removeFromRight(kHideButtonSize + 16));
+        auto hideSlot = headerBounds.removeFromRight(kHideButtonSize + 16);
+        placeHideButton(hideSlot.withHeight(juce::jmin(hideSlot.getHeight(), kV1ToolbarHeight)));
 
         if (hasMidiControls && headerBar_->v1 && showPropsPanel_)
             layoutV1AudioToolbar(headerBounds);
@@ -1710,8 +1721,21 @@ void BottomPanel::placeHideButton(juce::Rectangle<int> slot) {
             collapsed ? BinaryData::bottom_open_svg : BinaryData::bottom_close_svg,
             collapsed ? BinaryData::bottom_open_svgSize : BinaryData::bottom_close_svgSize);
     }
-    hideButton_->setTooltip(collapsed ? "Show the bottom panel" : "Hide the bottom panel");
-    hideButton_->setBounds(slot.withSizeKeepingCentre(kHideButtonSize, kHideButtonSize));
+    auto contentName = daw::ui::getContentTypeName(getActiveContentType());
+    if (contentName.isEmpty())
+        contentName = tr("panels.clip_editor");
+    const auto tooltip = (collapsed ? "Show " : "Hide ") + contentName;
+    hideButton_->setTitle(tooltip);
+    hideButton_->setTooltip(tooltip);
+    hideButton_->setLabelVisible(collapsed);
+    if (collapsed) {
+        hideButton_->setButtonText(contentName);
+        const int width = hideButton_->getLabelledWidth();
+        slot = slot.withTrimmedRight(8).removeFromRight(width);
+        hideButton_->setBounds(slot.withSizeKeepingCentre(slot.getWidth(), kHideButtonSize));
+    } else {
+        hideButton_->setBounds(slot.withSizeKeepingCentre(kHideButtonSize, kHideButtonSize));
+    }
     hideButton_->setVisible(true);
     hideButton_->toFront(false);
 }
@@ -1724,36 +1748,28 @@ int BottomPanel::headerHeight() const {
     if (const auto* content = getActiveContent();
         content != nullptr && content->preferredHeaderHeight() > 0)
         return content->preferredHeaderHeight();
-    return usesV1Toolbar() ? kV1ToolbarHeight : HeaderBar::HEIGHT;
+    if (getActiveContentType() == daw::ui::PanelContentType::TrackChain &&
+        getWidth() < kTwoRowDeviceToolbarWidth)
+        return 2 * HeaderBar::HEIGHT;
+    if (!usesV1Toolbar())
+        return HeaderBar::HEIGHT;
+    return getWidth() < kTwoRowToolbarWidth ? 2 * kV1ToolbarHeight : kV1ToolbarHeight;
+}
+
+int BottomPanel::getCompactDeviceDockHeight() const {
+    constexpr int deviceDropAreaHeight = 82;
+    return headerHeight() + deviceDropAreaHeight;
 }
 
 void BottomPanel::layoutV1Toolbar(juce::Rectangle<int> headerBounds) {
     using edit_toolbar::Row;
     constexpr int textHeight = 22;
     auto& decor = headerBar_->decor;
+    const bool wrapped = headerBounds.getHeight() > kV1ToolbarHeight;
+    auto editRow = wrapped ? headerBounds.removeFromTop(kV1ToolbarHeight) : headerBounds;
+    const auto gridRow = headerBounds.reduced(8, 0);
 
-    // The chord editor has no note tools or editor tabs, only the grid and clip controls.
-    if (showEditorTabs_) {
-        Row(decor, headerBounds, headerBounds.getX() + 8, Row::From::Left)
-            .openWell()
-            .button(*pianoRollTab_)
-            .button(*drumGridTab_)
-            .closeWell()
-            .divider()
-            .button(*overlayTracksButton_);
-
-        Row::centred(decor, headerBounds, [&](Row& row) {
-            row.item(*toolButtons_, EditToolButtons::kWidth, EditToolButtons::kHeight)
-                .divider()
-                .button(*bendButton_)
-                .divider()
-                .item(*keyChip_, 80, kV1Button);
-        });
-    } else if (chordWheelButton_->isVisible()) {
-        Row::centred(decor, headerBounds, [&](Row& row) { row.button(*chordWheelButton_); });
-    }
-
-    Row right(decor, headerBounds, headerBounds.getRight() - 8, Row::From::Right);
+    Row right(decor, gridRow, gridRow.getRight(), Row::From::Right);
     if (fullscreenToggle_->isVisible())
         right.button(*fullscreenToggle_).divider();
     right.button(*clipEnabledButton_);
@@ -1769,26 +1785,48 @@ void BottomPanel::layoutV1Toolbar(juce::Rectangle<int> headerBounds) {
         .button(*loopButton_);
     if (gainEnvelopeButton_->isVisible())
         right.divider().button(*gainEnvelopeButton_);
+
+    if (!wrapped)
+        editRow.setRight(right.position() - 12);
+    editRow = editRow.withTrimmedLeft(8);
+    Row left(decor, editRow, editRow.getX(), Row::From::Left);
+    if (showEditorTabs_) {
+        const int pianoWidth = pianoRollTab_->getLabelledWidth();
+        const int drumWidth = drumGridTab_->getLabelledWidth();
+        const bool labelled = editRow.getWidth() >= pianoWidth + drumWidth + 306;
+        pianoRollTab_->setLabelVisible(labelled);
+        drumGridTab_->setLabelVisible(labelled);
+        left.openWell()
+            .item(*pianoRollTab_, labelled ? pianoWidth : kV1Button, kV1Button)
+            .item(*drumGridTab_, labelled ? drumWidth : kV1Button, kV1Button)
+            .closeWell()
+            .divider()
+            .button(*overlayTracksButton_);
+        editRow.setLeft(left.position() + 8);
+        Row tools(decor, editRow, editRow.getX(), Row::From::Left);
+        tools.item(*toolButtons_, EditToolButtons::kWidth, EditToolButtons::kHeight)
+            .divider()
+            .button(*bendButton_)
+            .divider()
+            .item(*keyChip_, 80, kV1Button);
+    } else {
+        const int nameWidth =
+            juce::jmin(clipNameChip_->getPreferredWidth(), editRow.getWidth() / 2);
+        left.item(*clipNameChip_, nameWidth, kV1Button);
+        if (chordWheelButton_->isVisible())
+            left.divider().button(*chordWheelButton_);
+    }
 }
 
 void BottomPanel::layoutV1AudioToolbar(juce::Rectangle<int> headerBounds) {
     using edit_toolbar::Row;
     constexpr int textHeight = 22;
     auto& decor = headerBar_->decor;
+    const bool wrapped = headerBounds.getHeight() > kV1ToolbarHeight;
+    auto editRow = wrapped ? headerBounds.removeFromTop(kV1ToolbarHeight) : headerBounds;
+    const auto gridRow = headerBounds.reduced(8, 0);
 
-    const int nameWidth =
-        juce::jmin(clipNameChip_->getPreferredWidth(), headerBounds.getWidth() / 3);
-    Row(decor, headerBounds, headerBounds.getX() + 8, Row::From::Left)
-        .item(*clipNameChip_, nameWidth, kV1Button);
-
-    for (auto* tools : {envelopeToolButtons_.get(), sampleToolButtons_.get()})
-        if (tools->isVisible())
-            Row::centred(decor, headerBounds, [&](Row& row) {
-                row.item(*tools, EditToolButtons::widthFor(tools->getNumTools()),
-                         EditToolButtons::kHeight);
-            });
-
-    Row right(decor, headerBounds, headerBounds.getRight() - 8, Row::From::Right);
+    Row right(decor, gridRow, gridRow.getRight(), Row::From::Right);
     if (fullscreenToggle_->isVisible())
         right.button(*fullscreenToggle_).divider();
     right.button(*clipEnabledButton_)
@@ -1802,6 +1840,19 @@ void BottomPanel::layoutV1AudioToolbar(juce::Rectangle<int> headerBounds) {
         .button(*loopButton_);
     if (gainEnvelopeButton_->isVisible())
         right.divider().button(*gainEnvelopeButton_);
+
+    if (!wrapped)
+        editRow.setRight(right.position() - 12);
+    editRow = editRow.withTrimmedLeft(8);
+    const int nameWidth = juce::jmin(clipNameChip_->getPreferredWidth(), editRow.getWidth() / 2);
+    Row left(decor, editRow, editRow.getX(), Row::From::Left);
+    left.item(*clipNameChip_, nameWidth, kV1Button);
+    for (auto* tools : {envelopeToolButtons_.get(), sampleToolButtons_.get()}) {
+        if (tools->isVisible()) {
+            left.divider().item(*tools, EditToolButtons::widthFor(tools->getNumTools()),
+                                EditToolButtons::kHeight);
+        }
+    }
 }
 
 void BottomPanel::setPropsPanelCollapsed(bool collapsed) {

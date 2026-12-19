@@ -33,6 +33,24 @@ void seedWarpMarkersFromTransients(ClipId clipId, double bpm);
 /// Drop the clip's authored marker map, leaving the identity boundaries.
 void clearWarpMarkers(ClipId clipId);
 
+class ReplaceWarpMarkersCommand final : public UndoableCommand {
+  public:
+    ReplaceWarpMarkersCommand(ClipId clipId, std::vector<WarpMarker> markers, bool enabled);
+    juce::String getDescription() const override {
+        return "Replace Warp Markers";
+    }
+    void execute() override;
+    void undo() override;
+
+  private:
+    void apply(const std::vector<WarpMarker>& markers, bool enabled, bool analogPitch);
+    ClipId clipId_;
+    std::vector<WarpMarker> markers_, previous_;
+    bool enabled_;
+    bool previousEnabled_ = false;
+    bool previousAnalogPitch_ = false;
+};
+
 /**
  * @brief Command for adding a warp marker
  */

@@ -121,7 +121,8 @@ class PluginService : private juce::ChangeListener {
      * The exclusion cache is busted first, so a plugin the user has since fixed is not
      * excluded forever for having failed once (#1005).
      */
-    void startScan(std::function<void(float, const juce::String&)> progressCallback);
+    void startScan(std::function<void(float, const juce::String&)> progressCallback,
+                   bool resetExclusions = true);
     void abortScan();
 
     /**
@@ -133,7 +134,9 @@ class PluginService : private juce::ChangeListener {
      */
     void detectNewPlugins(
         std::function<void(PluginScanPhase, const juce::String&)> statusCallback,
-        std::function<void(bool, int, int, const juce::StringArray&)> completionCallback);
+        std::function<void(bool, int, int, const juce::StringArray&)> completionCallback,
+        juce::StringArray retryPaths = {},
+        std::function<void(float, const juce::String&)> progressCallback = {});
 
     void setScanCompletionCallback(std::function<void(bool, int, const juce::StringArray&)> cb) {
         onScanComplete_ = std::move(cb);
@@ -145,6 +148,7 @@ class PluginService : private juce::ChangeListener {
     }
 
     bool isScanRunning() const;
+    std::optional<float> scanProgress() const;
 
     std::vector<ExcludedPlugin> excludedPlugins() const;
     void setExcludedPlugins(const std::vector<ExcludedPlugin>& excluded);

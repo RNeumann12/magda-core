@@ -431,6 +431,8 @@ set(TEST_SOURCES
     remote/test_remote_subscriptions.cpp
     remote/test_remote_model_bridge.cpp
     remote/test_remote_mcp.cpp
+    remote/test_ai_audio_analysis.cpp
+    remote/test_ai_listening.cpp
     remote/test_remote_mcp_server.cpp
     remote/test_remote_mcp_bridge.cpp
     remote/test_mcp_sse_parser.cpp
@@ -955,7 +957,8 @@ foreach(_area IN LISTS MAGDA_TEST_AREAS)
         magda_test_always magda_test_support Catch2::Catch2WithMain ${_magda_test_libraries})
     # Before discovery, which runs the executable and is the later POST_BUILD step.
     magda_stage_test_runtime(${_target})
-    catch_discover_tests(${_target})
+    # Catch2 3.4 exits with 4 when every selected case reports SKIP.
+    catch_discover_tests(${_target} PROPERTIES SKIP_RETURN_CODE 4)
     add_test(NAME ${_target} COMMAND ${_target})
     list(APPEND MAGDA_TEST_EXECUTABLES ${_target})
     string(APPEND _magda_test_executable_names "$<TARGET_FILE_NAME:${_target}>\n")

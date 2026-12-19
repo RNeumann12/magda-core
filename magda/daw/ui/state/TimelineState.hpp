@@ -611,6 +611,30 @@ struct TimelineState {
         return beats * 60.0 / tempo.bpm;
     }
 
+    TempoMap::BarPosition barPositionAt(double beat) const {
+        if (tempoMap) {
+            if (const auto position = tempoMap->barPositionAt(beat))
+                return *position;
+        }
+        const double barLength = tempo.beatsPerBar();
+        const double signatureBeat = tempo.signatureBeatLength();
+        const auto bar = static_cast<int>(std::floor(beat / barLength));
+        return {bar, (beat - bar * barLength) / signatureBeat, signatureBeat};
+    }
+
+    double barStartBeat(int bar) const {
+        if (tempoMap) {
+            if (const auto start = tempoMap->barStartBeat(bar))
+                return *start;
+        }
+        return bar * tempo.beatsPerBar();
+    }
+
+    double beatAtBarPosition(int bar, double beatInBar) const {
+        const double start = barStartBeat(bar);
+        return start + beatInBar * barPositionAt(start).signatureBeatLength;
+    }
+
     // ===== Coordinate conversion helpers =====
     // horizontalZoom is in pixels per beat.
 

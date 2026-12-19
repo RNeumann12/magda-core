@@ -409,6 +409,24 @@ class TextSlider : public juce::Component,
 
             g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SLIDER_THUMB));
             g.fillRect(thumbRect);
+            if (automationVisualState_ != magda::AutomationVisualState::None &&
+                bounds.getWidth() >= 7 && bounds.getHeight() >= 7) {
+                const bool overridden =
+                    automationVisualState_ == magda::AutomationVisualState::Overridden;
+                const auto tint = ActiveTheme::getColour(
+                    overridden ? ActiveTheme::TEXT_DISABLED : ActiveTheme::ACCENT_MODULATION);
+                const auto mark =
+                    juce::Rectangle<float>(7.0f, 7.0f)
+                        .withCentre(
+                            {static_cast<float>(bounds.getCentreX()),
+                             juce::jlimit(3.5f, static_cast<float>(bounds.getHeight()) - 3.5f,
+                                          static_cast<float>(handleY))});
+                g.setColour(tint);
+                if (overridden)
+                    g.drawEllipse(mark.reduced(0.5f), 1.0f);
+                else
+                    g.fillEllipse(mark);
+            }
         } else if (meterPeakL_ > 0.001f || meterPeakR_ > 0.001f) {
             g.setColour(ActiveTheme::getColour(ActiveTheme::SURFACE));
             g.fillRoundedRectangle(bounds.toFloat(), 2.0f);
@@ -460,8 +478,8 @@ class TextSlider : public juce::Component,
             }
         }
 
-        if ((orientation_ == Orientation::Vertical || meterPeakL_ > 0.001f ||
-             meterPeakR_ > 0.001f) &&
+        if (orientation_ != Orientation::Vertical &&
+            (meterPeakL_ > 0.001f || meterPeakR_ > 0.001f) &&
             automationVisualState_ != magda::AutomationVisualState::None) {
             auto boundsF = getLocalBounds().toFloat();
             const juce::Colour tint =

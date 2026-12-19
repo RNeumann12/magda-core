@@ -637,6 +637,7 @@ jobs:
     steps:
     - uses: actions/checkout@v7
       with:
+        clean: true
         submodules: recursive
         lfs: true
 
@@ -842,7 +843,7 @@ jobs:
         cmake -B build -G Ninja `
           -DCMAKE_BUILD_TYPE=Release `
           -DCMAKE_SYSTEM_PROCESSOR=x64 `
-          -DMAGDA_BUILD_TESTS=OFF `
+          -DMAGDA_BUILD_TESTS=ON `
           -DMAGDA_UNRELEASED_FEATURES=OFF `
           -DMAGDA_LLM_VULKAN=ON `
           -DMAGDA_FULL_VERSION="$env:VERSION" `
@@ -856,6 +857,27 @@ jobs:
     - name: Build
       shell: powershell
       run: cmake --build build --config Release
+
+    - name: Verify Windows Release tests
+      id: release-tests
+      shell: powershell
+      timeout-minutes: 30
+      env:
+        MODEL_FIXTURE_ROOT: ${{ vars.MAGDA_WINDOWS_MODEL_FIXTURE_ROOT }}
+      run: |
+        $scratch = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ('mgdt-' + [guid]::NewGuid().ToString('N').Substring(0, 12)))).FullName
+        $env:TEMP = $scratch
+        $env:TMP = $scratch
+        $env:TMPDIR = $scratch
+        $reports = Join-Path $env:RUNNER_TEMP "magda-windows-tests-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+        .\scripts\verify_windows_release_tests.ps1 -BuildDirectory build -ReportDirectory $reports -ModelFixtureRoot $env:MODEL_FIXTURE_ROOT
+
+    - name: Upload Windows test reports
+      if: always() && steps.release-tests.outcome != 'skipped'
+      uses: actions/upload-artifact@v7
+      with:
+        name: windows-x86_64-test-reports
+        path: ${{ runner.temp }}/magda-windows-tests-${{ github.run_id }}-${{ github.run_attempt }}/
 
     - name: Populate prebuilt Faust/Mutable cache
       shell: powershell
@@ -874,7 +896,7 @@ jobs:
       id: locate
       shell: powershell
       run: |
-        $exe = Get-ChildItem -Path build -Recurse -Filter "MAGDA.exe" | Select-Object -First 1
+        $exe = Get-Item -LiteralPath "build\magda\daw\magda_daw_app_artefacts\Release\MAGDA.exe" -ErrorAction SilentlyContinue
         if ($exe) {
           Write-Output "Found: $($exe.FullName)"
           echo "exe_path=$($exe.FullName)" >> $env:GITHUB_OUTPUT

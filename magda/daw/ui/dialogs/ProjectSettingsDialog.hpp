@@ -16,7 +16,7 @@ namespace magda {
  *
  * Two tabs over the authoritative per-project values held in ProjectInfo.
  * General is total timeline length (bars), working/render sample rate, and
- * render / bounce bit depth; Metadata is the title and credits in its
+ * render / bounce bit depth and the bounce channel width; Metadata is the title and credits in its
  * ProjectMetadata block. New projects seed the General values from the global
  * Config defaults and this dialog overrides them for the current project. The
  * credit fields are seeded the same way, from the Credits block on Preferences >
@@ -80,9 +80,10 @@ class ProjectSettingsDialog : public juce::Component {
         static int preferredHeight();
 
       private:
-        juce::Label lengthLabel_, sampleRateLabel_, renderBitLabel_, bounceBitLabel_;
+        juce::Label lengthLabel_, sampleRateLabel_, renderBitLabel_, bounceBitLabel_,
+            bounceChannelsLabel_;
         juce::Slider lengthSlider_;
-        juce::ComboBox sampleRateCombo_, renderBitCombo_, bounceBitCombo_;
+        juce::ComboBox sampleRateCombo_, renderBitCombo_, bounceBitCombo_, bounceChannelsCombo_;
     };
 
     void loadSettings();

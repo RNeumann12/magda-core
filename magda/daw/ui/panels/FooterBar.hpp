@@ -25,7 +25,7 @@ namespace magda {
 /**
  * @brief Footer bar with view mode buttons
  *
- * Displays three icon buttons (Live/Arrange/Mix) to switch between
+ * Displays three labelled buttons (Session/Arrangement/Mixer) to switch between
  * different view modes. The active mode is highlighted. The info line sits on
  * the left; controller badges and local-model pills on the right.
  */

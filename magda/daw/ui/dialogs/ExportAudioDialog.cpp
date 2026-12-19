@@ -30,6 +30,16 @@ constexpr ExportFormatChoice kFormats[] = {
 
 ExportAudioDialog::ExportAudioDialog() {
     setLookAndFeel(&daw::ui::DialogLookAndFeel::getInstance());
+    fileSettingsLabel_.setText(tr("export_audio.label.file_settings"), juce::dontSendNotification);
+    processingLabel_.setText(tr("export_audio.label.processing"), juce::dontSendNotification);
+    for (auto* title : {&fileSettingsLabel_, &processingLabel_}) {
+        title->setFont(FontManager::getInstance().getUIFontBold(14.0f));
+        addAndMakeVisible(*title);
+    }
+    destinationHint_.setText(tr("export_audio.label.choose_destination"),
+                             juce::dontSendNotification);
+    destinationHint_.setFont(FontManager::getInstance().getUIFont(12.0f));
+    addAndMakeVisible(destinationHint_);
 
     // Format selection
     formatLabel_.setText(tr("export_audio.label.format"), juce::dontSendNotification);
@@ -166,7 +176,7 @@ ExportAudioDialog::ExportAudioDialog() {
     updateStemRows();
 
     // Export button
-    exportButton_.setButtonText(tr("export_audio.button.export"));
+    exportButton_.setButtonText(tr("export_audio.button.next"));
     exportButton_.onClick = [this]() {
         if (onExport) {
             auto settings = getSettings();
@@ -198,8 +208,15 @@ ExportAudioDialog::ExportAudioDialog() {
     };
     addAndMakeVisible(cancelButton_);
 
-    // Set preferred size
-    setSize(500, 561);
+    int focusOrder = 0;
+    for (auto* control : std::initializer_list<juce::Component*>{
+             &exportEntireSongButton_, &exportTimeSelectionButton_, &exportLoopRegionButton_,
+             &exportMixButton_, &exportStemsButton_, &stemTrackEffectsCheckbox_,
+             &selectedTracksOnlyCheckbox_, &formatComboBox_, &sampleRateComboBox_,
+             &bitrateComboBox_, &bitDepthComboBox_, &ditherComboBox_, &normalizeCheckbox_,
+             &realTimeRenderCheckbox_, &leadInSilenceSlider_, &cancelButton_, &exportButton_})
+        control->setExplicitFocusOrder(++focusOrder);
+    setSize(620, 410);
 }
 
 ExportAudioDialog::~ExportAudioDialog() {
@@ -215,94 +232,60 @@ void ExportAudioDialog::lookAndFeelChanged() {
 }
 
 void ExportAudioDialog::resized() {
-    auto bounds = getLocalBounds().reduced(20);
+    auto bounds = getLocalBounds().reduced(18, 16);
+    auto footer = bounds.removeFromBottom(30);
+    exportButton_.setBounds(footer.removeFromRight(126));
+    footer.removeFromRight(8);
+    cancelButton_.setBounds(footer.removeFromRight(86));
+    footer.removeFromRight(10);
+    destinationHint_.setBounds(footer);
+    bounds.removeFromBottom(14);
 
-    // Format selection
-    auto formatArea = bounds.removeFromTop(28);
-    formatLabel_.setBounds(formatArea.removeFromLeft(120));
-    formatArea.removeFromLeft(10);
-    formatComboBox_.setBounds(formatArea);
-    bounds.removeFromTop(10);
+    constexpr int columnGap = 24;
+    auto scope = bounds.removeFromLeft((bounds.getWidth() - columnGap) / 2);
+    bounds.removeFromLeft(columnGap);
+    auto options = bounds;
 
-    // Sample rate selection
-    auto sampleRateArea = bounds.removeFromTop(28);
-    sampleRateLabel_.setBounds(sampleRateArea.removeFromLeft(120));
-    sampleRateArea.removeFromLeft(10);
-    sampleRateComboBox_.setBounds(sampleRateArea);
-    bounds.removeFromTop(10);
+    const auto sectionTitle = [](juce::Rectangle<int>& column, juce::Label& title) {
+        title.setBounds(column.removeFromTop(25));
+        column.removeFromTop(2);
+    };
+    sectionTitle(scope, timeRangeLabel_);
+    exportEntireSongButton_.setBounds(scope.removeFromTop(26));
+    exportTimeSelectionButton_.setBounds(scope.removeFromTop(26));
+    exportLoopRegionButton_.setBounds(scope.removeFromTop(26));
+    scope.removeFromTop(16);
 
-    // A lossy format's bitrate row takes the place of bit depth and dither, so
-    // the rows below keep their positions.
+    sectionTitle(scope, outputLabel_);
+    exportMixButton_.setBounds(scope.removeFromTop(26));
+    exportStemsButton_.setBounds(scope.removeFromTop(26));
+    auto stemOptions = scope.withTrimmedLeft(18);
+    stemTrackEffectsCheckbox_.setBounds(stemOptions.removeFromTop(24));
+    selectedTracksOnlyCheckbox_.setBounds(stemOptions.removeFromTop(24));
+
+    sectionTitle(options, fileSettingsLabel_);
+    const auto field = [&](juce::Label& label, juce::Component& control) {
+        auto row = options.removeFromTop(25);
+        label.setBounds(row.removeFromLeft(juce::jmin(114, row.getWidth() / 2)));
+        row.removeFromLeft(5);
+        control.setBounds(row);
+        options.removeFromTop(4);
+    };
+    field(formatLabel_, formatComboBox_);
+    field(sampleRateLabel_, sampleRateComboBox_);
     if (isLossySelected()) {
-        auto bitrateArea = bounds.removeFromTop(28);
-        bitrateLabel_.setBounds(bitrateArea.removeFromLeft(120));
-        bitrateArea.removeFromLeft(10);
-        bitrateComboBox_.setBounds(bitrateArea);
-        bounds.removeFromTop(10 + 28 + 15);
+        field(bitrateLabel_, bitrateComboBox_);
+        options.removeFromTop(29);
     } else {
-        auto bitDepthArea = bounds.removeFromTop(28);
-        bitDepthLabel_.setBounds(bitDepthArea.removeFromLeft(120));
-        bitDepthArea.removeFromLeft(10);
-        bitDepthComboBox_.setBounds(bitDepthArea);
-        bounds.removeFromTop(10);
-
-        auto ditherArea = bounds.removeFromTop(28);
-        ditherLabel_.setBounds(ditherArea.removeFromLeft(120));
-        ditherArea.removeFromLeft(10);
-        ditherComboBox_.setBounds(ditherArea);
-        bounds.removeFromTop(15);
+        field(bitDepthLabel_, bitDepthComboBox_);
+        field(ditherLabel_, ditherComboBox_);
     }
+    options.removeFromTop(10);
 
-    // Normalization checkbox
-    normalizeCheckbox_.setBounds(bounds.removeFromTop(24));
-    bounds.removeFromTop(5);
-
-    // Real-time render checkbox
-    realTimeRenderCheckbox_.setBounds(bounds.removeFromTop(24));
-    bounds.removeFromTop(10);
-
-    // Lead-in silence
-    auto leadInArea = bounds.removeFromTop(28);
-    leadInSilenceLabel_.setBounds(leadInArea.removeFromLeft(120));
-    leadInArea.removeFromLeft(10);
-    leadInSilenceSlider_.setBounds(leadInArea.removeFromLeft(80));
-    bounds.removeFromTop(20);
-
-    // Time range label
-    timeRangeLabel_.setBounds(bounds.removeFromTop(24));
-    bounds.removeFromTop(5);
-
-    // Time range radio buttons
-    exportEntireSongButton_.setBounds(bounds.removeFromTop(24));
-    bounds.removeFromTop(5);
-    exportTimeSelectionButton_.setBounds(bounds.removeFromTop(24));
-    bounds.removeFromTop(5);
-    exportLoopRegionButton_.setBounds(bounds.removeFromTop(24));
-    bounds.removeFromTop(20);
-
-    // The mix or stems, with the stem switches beneath
-    auto outputArea = bounds.removeFromTop(24);
-    outputLabel_.setBounds(outputArea.removeFromLeft(120));
-    outputArea.removeFromLeft(10);
-    exportMixButton_.setBounds(outputArea.removeFromLeft(80));
-    exportStemsButton_.setBounds(outputArea);
-    bounds.removeFromTop(5);
-
-    auto stemArea = bounds.removeFromTop(24);
-    stemArea.setLeft(exportStemsButton_.getX());
-    stemTrackEffectsCheckbox_.setBounds(stemArea.removeFromLeft(110));
-    selectedTracksOnlyCheckbox_.setBounds(stemArea);
-    bounds.removeFromTop(20);
-
-    // Buttons at bottom
-    const int buttonHeight = 32;
-    const int buttonWidth = 100;
-    const int buttonSpacing = 10;
-    auto buttonArea = bounds.removeFromBottom(buttonHeight);
-
-    cancelButton_.setBounds(buttonArea.removeFromRight(buttonWidth));
-    buttonArea.removeFromRight(buttonSpacing);
-    exportButton_.setBounds(buttonArea.removeFromRight(buttonWidth));
+    sectionTitle(options, processingLabel_);
+    normalizeCheckbox_.setBounds(options.removeFromTop(25));
+    realTimeRenderCheckbox_.setBounds(options.removeFromTop(25));
+    field(leadInSilenceLabel_, leadInSilenceSlider_);
 }
 
 ExportAudioDialog::Settings ExportAudioDialog::getSettings() const {

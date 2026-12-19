@@ -12,6 +12,8 @@
 
 namespace magda {
 
+class TempoMap;
+
 /**
  * A composite label displaying bars.beats.ticks with three independently
  * draggable segments separated by dot separators.
@@ -55,6 +57,7 @@ class BarsBeatsTicksLabel : public juce::Component {
 
     // Time signature the value is decomposed by; beats are the signature's beats
     void setTimeSignature(int numerator, int denominator);
+    void setTempoMap(const TempoMap* map);
 
     // Whether display is 1-indexed position (true) or 0-indexed duration (false)
     void setBarsBeatsIsPosition(bool isPosition);
@@ -153,6 +156,7 @@ class BarsBeatsTicksLabel : public juce::Component {
     double minValue_ = 0.0;
     double maxValue_ = 1.0;
     double defaultValue_ = 0.0;
+    const TempoMap* tempoMap_ = nullptr;
     int numerator_ = DEFAULT_TIME_SIGNATURE_NUMERATOR;
     int denominator_ = DEFAULT_TIME_SIGNATURE_DENOMINATOR;
     bool barsBeatsIsPosition_ = true;

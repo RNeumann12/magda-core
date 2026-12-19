@@ -21,9 +21,9 @@
 // must fail on C++/Python divergence, not on the model being wrong about a
 // sentence. Model quality is measured in the POC, by eval.run.
 //
-// Assets are a ~736 MB download and are not committed. Point
-// MAGDA_COMMAND_MODEL_DIR at an export directory to run this; otherwise it
-// skips, the same way the Spleeter tests do.
+// Point MAGDA_COMMAND_MODEL_DIR at an export directory to run this. For a
+// published ONNX bundle, model/export_onnx_parity.py generates the Python
+// reference without requiring the original PyTorch checkpoint.
 
 #if defined(MAGDA_HAVE_CLAP) && MAGDA_HAVE_CLAP
 
@@ -45,7 +45,7 @@ std::filesystem::path casesPath() {
 }  // namespace
 
 TEST_CASE("ONNX command model reproduces the Python DSL byte-for-byte",
-          "[agents][command_model][onnx]") {
+          "[agents][command_model][onnx][needs-model]") {
     const auto dir = assetDir();
     if (dir.empty() || !CommandModelOnnx::isInstalled(dir)) {
         SKIP("set MAGDA_COMMAND_MODEL_DIR to an export from model/export_onnx.py");
@@ -61,6 +61,7 @@ TEST_CASE("ONNX command model reproduces the Python DSL byte-for-byte",
 
     int checked = 0;
     int mismatches = 0;
+    std::string differences;
     for (const auto& c : *cases) {
         auto* obj = c.getDynamicObject();
         if (obj == nullptr)
@@ -73,24 +74,24 @@ TEST_CASE("ONNX command model reproduces the Python DSL byte-for-byte",
         if (got != expected) {
             ++mismatches;
             if (mismatches <= 10) {
-                UNSCOPED_INFO("input:    " << input);
-                UNSCOPED_INFO("expected: " << expected);
-                UNSCOPED_INFO("got:      " << got);
+                differences +=
+                    "input:    " + input + "\nexpected: " + expected + "\ngot:      " + got + "\n";
             }
         }
     }
 
-    UNSCOPED_INFO("checked " << checked << " cases, " << mismatches << " mismatches");
     // Every fixture row must actually run — a literal expected count goes stale
     // whenever the eval sets change (removing intents shrank them from 231 to
     // 216), which turns a drift guard into a maintenance chore. The floor only
     // catches a fixture that emptied.
     CHECK(checked == static_cast<int>(cases->size()));
     CHECK(checked > 150);
+    INFO("checked " << checked << " cases, " << mismatches << " mismatches\n" << differences);
     CHECK(mismatches == 0);
 }
 
-TEST_CASE("ONNX command model tags words, not subwords", "[agents][command_model][onnx]") {
+TEST_CASE("ONNX command model tags words, not subwords",
+          "[agents][command_model][onnx][needs-model]") {
     const auto dir = assetDir();
     if (dir.empty() || !CommandModelOnnx::isInstalled(dir)) {
         SKIP("set MAGDA_COMMAND_MODEL_DIR to an export from model/export_onnx.py");

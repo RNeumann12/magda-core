@@ -136,7 +136,7 @@ class AudioIOService : public AudioIOControl, private juce::ChangeListener {
     ActiveConfiguration getActiveConfiguration() const;
 
     /** @brief What is open, in the form apply() takes. */
-    AudioIOSettings openSettings() const;
+    AudioIOSettings openSettings() const override;
 
     bool isOpen() const override;
     Direction inputs() const override;

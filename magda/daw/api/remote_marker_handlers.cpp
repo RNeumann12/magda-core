@@ -3,12 +3,14 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
 #include <vector>
 
 #include "../core/UndoManager.hpp"
 #include "../project/MarkerEditForm.hpp"
 #include "magda_api.hpp"
 #include "project_api.hpp"
+#include "remote_bar_position.hpp"
 #include "remote_handlers.hpp"
 #include "undo_api.hpp"
 
@@ -50,11 +52,15 @@ class SetMarkersCommand final : public UndoableCommand {
     juce::String description_;
 };
 
-juce::var markerJson(const ProjectTimelineMarker& marker) {
+juce::var markerJson(MagdaApi& api, const ProjectTimelineMarker& marker) {
     auto* object = new juce::DynamicObject();
     object->setProperty("id", marker.id);
     object->setProperty("name", marker.name);
     object->setProperty("beat", marker.positionBeats);
+    // The same spot as the user reads it, meter changes included.
+    object->setProperty("bar", barsBeats(api, marker.positionBeats));
+    object->setProperty("seconds",
+                        std::round(secondsAtBeat(api, marker.positionBeats) * 1.0e4) / 1.0e4);
     object->setProperty("colourArgb", static_cast<juce::int64>(marker.colourArgb));
     return object;
 }
@@ -76,6 +82,20 @@ HandlerResult positionConflict(double beat) {
                                "a marker already sits at beat " + juce::String(beat));
 }
 
+/// A position given as beat, a 1-based bar (fractional for inside it) or seconds.
+std::optional<double> beatFromInput(MagdaApi& api, const juce::var& input) {
+    if (!input["beat"].isVoid())
+        return static_cast<double>(input["beat"]);
+    if (!input["bar"].isVoid()) {
+        const double offset = static_cast<double>(input["bar"]) - 1.0;
+        const auto whole = static_cast<int>(std::floor(offset));
+        return std::lerp(startOfBar(api, whole), startOfBar(api, whole + 1), offset - whole);
+    }
+    if (!input["seconds"].isVoid())
+        return std::max(0.0, beatAtSeconds(api, static_cast<double>(input["seconds"])));
+    return std::nullopt;
+}
+
 HandlerResult markerNotFound(int id) {
     return HandlerResult::fail(ErrorCode::NotFound, "marker " + juce::String(id) + " not found");
 }
@@ -90,13 +110,16 @@ void commit(MagdaApi& api, Markers markers, const juce::String& description) {
 HandlerResult markersList(MagdaApi& api, const juce::var&, const RequestContext&) {
     juce::Array<juce::var> items;
     for (const auto& marker : api.project().getMarkers())
-        items.add(markerJson(marker));
+        items.add(markerJson(api, marker));
     return HandlerResult::ok(items);
 }
 
 HandlerResult markersCreate(MagdaApi& api, const juce::var& input, const RequestContext&) {
     auto markers = api.project().getMarkers();
-    const double beat = static_cast<double>(input["beat"]);
+    const auto position = beatFromInput(api, input);
+    if (!position)
+        return HandlerResult::fail(ErrorCode::ValidationFailed, "pass beat, bar or seconds");
+    const double beat = *position;
     if (positionTaken(markers, beat, 0))
         return positionConflict(beat);
 
@@ -111,7 +134,7 @@ HandlerResult markersCreate(MagdaApi& api, const juce::var& input, const Request
     markers.push_back(marker);
     std::ranges::sort(markers, {}, &ProjectTimelineMarker::positionBeats);
     commit(api, std::move(markers), "Add Marker");
-    return HandlerResult::ok(markerJson(marker));
+    return HandlerResult::ok(markerJson(api, marker));
 }
 
 HandlerResult markersUpdate(MagdaApi& api, const juce::var& input, const RequestContext&) {
@@ -124,19 +147,19 @@ HandlerResult markersUpdate(MagdaApi& api, const juce::var& input, const Request
     auto updated = *it;
     if (!input["name"].isVoid())
         updated.name = input["name"].toString();
-    if (!input["beat"].isVoid())
-        updated.positionBeats = static_cast<double>(input["beat"]);
+    if (const auto beat = beatFromInput(api, input))
+        updated.positionBeats = *beat;
     updated.colourArgb = readColour(input, updated.colourArgb);
     if (updated.name == it->name && updated.positionBeats == it->positionBeats &&
         updated.colourArgb == it->colourArgb)
-        return HandlerResult::unchanged(markerJson(*it));
+        return HandlerResult::unchanged(markerJson(api, *it));
     if (positionTaken(markers, updated.positionBeats, id))
         return positionConflict(updated.positionBeats);
 
     *it = updated;
     std::ranges::sort(markers, {}, &ProjectTimelineMarker::positionBeats);
     commit(api, std::move(markers), "Update Marker");
-    return HandlerResult::ok(markerJson(updated));
+    return HandlerResult::ok(markerJson(api, updated));
 }
 
 HandlerResult markersSetAll(MagdaApi& api, const juce::var& input, const RequestContext&) {

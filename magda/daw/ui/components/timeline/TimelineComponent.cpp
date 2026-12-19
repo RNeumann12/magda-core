@@ -13,7 +13,10 @@
 #include "LoopStripRenderer.hpp"
 #include "core/GestureRouter.hpp"
 #include "core/TempoUtils.hpp"
+#include "core/TrackManager.hpp"
+#include "engine/AudioEngine.hpp"
 #include "project/ProjectManager.hpp"
+#include "ui/state/MixedMeterGrid.hpp"
 
 namespace magda {
 
@@ -814,6 +817,18 @@ double TimelineComponent::snapBeatsToGrid(double beats) const {
     if (!snapEnabled)
         return beats;
 
+    if (displayMode == TimeDisplayMode::BarsBeats && gridQuantize.autoGrid) {
+        const auto& project = ProjectManager::getInstance().getCurrentProjectInfo();
+        if (!project.meterChanges.empty()) {
+            if (const auto* engine = TrackManager::getInstance().getAudioEngine()) {
+                if (const auto* map = engine->tempoMap())
+                    return snapToMixedMeterGrid(project, *map, gridQuantize, pixelsPerBeat,
+                                                LayoutConfig::getInstance().minGridPixelSpacing,
+                                                beats);
+            }
+        }
+    }
+
     // The step in beats, so a snapped beat is exact; only a seconds grid goes through seconds.
     double intervalBeats = getSnapBeats();
     if (intervalBeats <= 0.0)
@@ -1051,6 +1066,54 @@ void TimelineComponent::drawTimeMarkers(juce::Graphics& g) {
     } else {
         // ===== BARS/BEATS MODE =====
         // Everything in beats — zoom is pixels per beat (ppb)
+        const auto& project = ProjectManager::getInstance().getCurrentProjectInfo();
+        if (!project.meterChanges.empty() && pixelsPerBeat > 0.0) {
+            if (const auto* engine = TrackManager::getInstance().getAudioEngine()) {
+                if (const auto* map = engine->tempoMap()) {
+                    const auto bounds = g.getClipBounds();
+                    const auto first = std::max(0.0, pixelToBeats(bounds.getX()));
+                    const auto last =
+                        std::min(timelineLengthBeats_, pixelToBeats(bounds.getRight()));
+                    using Kind = ArrangementGridTick::Kind;
+                    forEachMixedMeterTick(
+                        project, *map, gridQuantize, pixelsPerBeat, minPixelSpacing, first, last,
+                        [&](const ArrangementGridTick& tick) {
+                            const int x = beatToX(tick.beat);
+                            const bool bar = tick.kind == Kind::Bar;
+                            const bool beat = tick.kind == Kind::Beat;
+                            const int tickHeight = bar    ? majorTickHeight
+                                                   : beat ? mediumTickHeight
+                                                          : minorTickHeight;
+                            g.setColour(ActiveTheme::getColour(bar || beat
+                                                                   ? ActiveTheme::TEXT_SECONDARY
+                                                                   : ActiveTheme::TEXT_DIM)
+                                            .withMultipliedAlpha(beat ? 0.7f : 1.0f));
+                            g.drawVerticalLine(x, static_cast<float>(tickBottom - tickHeight),
+                                               static_cast<float>(tickBottom));
+                            if (bar) {
+                                drawBarNumberLabel(g, juce::String(tick.bar + 1), x, labelY,
+                                                   labelHeight, tick.bar % 4 == 0);
+                                if (showSecondsRow) {
+                                    const auto time =
+                                        std::llround(map->beatToTime(tick.beat) * 100.0);
+                                    const auto label =
+                                        juce::String::formatted("%lld:%02lld.%02lld", time / 6000,
+                                                                time / 100 % 60, time % 100);
+                                    drawSecondsBandLabel(g, x, label, tick.bar == 0);
+                                }
+                            } else if (beat && pixelsPerBeat * tick.signatureBeat >= 50.0) {
+                                g.setFont(FontManager::getInstance().getUIFont(10.0f));
+                                const auto label =
+                                    juce::String(tick.bar + 1) + "." +
+                                    juce::String(static_cast<int>(std::lround(tick.beatInBar)) + 1);
+                                g.drawText(label, x - 25, labelY, 50, labelHeight,
+                                           juce::Justification::centredTop);
+                            }
+                        });
+                    return;
+                }
+            }
+        }
         const double barLengthBeats = getBeatsPerBar();
         const double sigBeat = getSignatureBeatLength();
         double markerIntervalBeats = GridConstants::computeGridInterval(

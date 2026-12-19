@@ -52,6 +52,7 @@ struct RecentCaptureResult;
 struct RecentCaptureMeter;
 struct RecentPasses;
 struct MasterCaptureState;
+struct ProjectMeterChange;
 enum class MasterCaptureStartStatus;
 }  // namespace magda
 
@@ -426,6 +427,8 @@ class EngineHost {
     /// from.
     double positionBeats() const;
     double positionSeconds() const;
+    /// The requested cursor until the audio callback applies a locate. Message thread only.
+    double requestedPositionBeats() const;
 
     // ===== What the transport is published with =====
 
@@ -444,6 +447,7 @@ class EngineHost {
     /** @brief Whether a start is held for the phase source's downbeat. */
     bool isWaitingForPhase() const;
     void setTimeSignature(int numerator, int denominator);
+    void setMeterChanges(const std::vector<ProjectMeterChange>& changes);
     void getTimeSignature(int& numerator, int& denominator) const;
     void setLoop(bool enabled, double startBeat, double endBeat);
     /** @brief True once an audio thread here was left time-shared (#3380). */

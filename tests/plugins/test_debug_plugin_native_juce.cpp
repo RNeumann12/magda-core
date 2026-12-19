@@ -8,6 +8,7 @@
 #include <map>
 
 #include "DebugPluginHost.hpp"
+#include "magda/daw/core/PluginHostingMode.hpp"
 #include "magda/daw/engine/host/ExternalPluginLoader.hpp"
 
 using namespace magda;
@@ -60,6 +61,28 @@ class DebugPluginNativeTest final : public juce::UnitTest {
         expectEquals(loaded, 1);
         expectEquals(static_cast<int>(failed.size()), 1);
         expectEquals(static_cast<int>(loader.held()), 1);
+
+        beginTest("Recovery mode refuses a known plug-in before hosting it");
+        const auto previous =
+            juce::SystemStats::getEnvironmentVariable(kDisableExternalPluginsEnv, "");
+        const auto setRecovery = [](const juce::String& value) {
+#if JUCE_WINDOWS
+            _putenv_s(kDisableExternalPluginsEnv, value.toRawUTF8());
+#else
+            if (value.isEmpty())
+                unsetenv(kDisableExternalPluginsEnv);
+            else
+                setenv(kDisableExternalPluginsEnv, value.toRawUTF8(), 1);
+#endif
+        };
+        setRecovery("1");
+        const daw::audio::engine_adapter::ExternalPluginServices services{.formats = &formats,
+                                                                          .knownPlugins = &known};
+        const auto skipped = daw::audio::engine_adapter::resolveEngineExternalPlugin(
+            devices.begin()->second, services);
+        setRecovery(previous);
+        expect(skipped.failure.contains("recovery mode"), skipped.failure);
+        expectEquals(skipped.planDevice.pluginId, devices.begin()->second.pluginId);
     }
 };
 

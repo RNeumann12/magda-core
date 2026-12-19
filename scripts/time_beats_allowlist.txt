@@ -269,7 +269,6 @@ magda/daw/ui/utils/TimelineUtils.hpp | return seconds * bpm / 60.0;
 magda/daw/ui/views/MainView.cpp | onPlayheadPositionChanged(beats, state.beatsToSeconds(beats));
 magda/daw/ui/views/SessionView.cpp | ClipId newClipId = clipManager.createAudioClipBeats(trackId, 0.0, fileDuration * bpm / 60.0,
 magda/daw/ui/views/SessionView.cpp | const double posBeats = tempoMap != nullptr ? tempoMap->timeToBeat(pos) : 0.0;
-magda/daw/ui/windows/MainWindow.cpp | engine->locate(timeline.getState().beatsToSeconds(beats));
 magda/daw/ui/windows/MainWindowExport.cpp | const double requestedEnd = tempoMap->beatToTime(requestedRange.end.value);
 magda/daw/ui/windows/MainWindowExport.cpp | const double requestedStart = tempoMap->beatToTime(requestedRange.start.value);
 magda/engine/clip/ClipSnapshotCompiler.cpp | : tempoMap.beatToTime(clip.placement.endBeat()) -

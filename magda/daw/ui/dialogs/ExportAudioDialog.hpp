@@ -97,6 +97,9 @@ class ExportAudioDialog : public juce::Component {
     void updateStemRows();
 
     // Format selection
+    juce::Label fileSettingsLabel_;
+    juce::Label processingLabel_;
+    juce::Label destinationHint_;
     juce::Label formatLabel_;
     juce::ComboBox formatComboBox_;
 

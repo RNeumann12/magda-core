@@ -34,6 +34,7 @@
 #include "core/AppPaths.hpp"
 #include "core/ClipManager.hpp"
 #include "core/Config.hpp"
+#include "core/CrashDumpWriter.hpp"
 #include "core/ModulatorEngine.hpp"
 #include "core/PluginPreferences.hpp"
 #include "core/PresetManager.hpp"
@@ -64,6 +65,7 @@
 using namespace juce;
 
 namespace {
+
 // Previous std::terminate handler, so we still abort (or chain) after logging.
 std::terminate_handler g_previousTerminateHandler = nullptr;
 
@@ -183,7 +185,8 @@ class MagdaDAWApplication : public JUCEApplication {
     // Not the edition's name: JUCE keys the single-instance lock on it, and every
     // edition shares one install's data.
     const String getApplicationName() override {
-        return "MAGDA";
+        return magda::paths::isolatedTestScratchDirectory() != File() ? "MAGDA Test Instance"
+                                                                      : "MAGDA";
     }
     const String getApplicationVersion() override {
         return MAGDA_VERSION;
@@ -206,7 +209,8 @@ class MagdaDAWApplication : public JUCEApplication {
 #if MAGDA_ALLOW_MULTIPLE_INSTANCES
         return true;
 #else
-        return false;
+        // A test instance in its own scratch folder shares nothing with the user's.
+        return magda::paths::isolatedTestScratchDirectory() != File();
 #endif
     }
 
@@ -271,6 +275,8 @@ class MagdaDAWApplication : public JUCEApplication {
         // before aborting (otherwise the crash reporter shows only a bare
         // SIGABRT in the message loop with no throw site).
         g_previousTerminateHandler = std::set_terminate(magdaTerminateHandler);
+        // A crash a hosted plug-in causes leaves a minidump to analyse (Windows).
+        magda::installCrashDumpWriter(magda::paths::dataDir().getChildFile("Crashes"));
 
         // Teach the controllers layer how to tell whether the profile system is
         // the active input surface. A loaded Lua script owns the surface and
@@ -698,6 +704,11 @@ class MagdaDAWApplication : public JUCEApplication {
         // Some third-party plugins (e.g. "Kick 3") have buggy static destructors
         // that cause heap corruption during normal exit(). Since all our own
         // cleanup is already done above, _exit() is safe here.
+#if JUCE_WINDOWS
+        // _Exit still ends in ExitProcess, which runs every DLL's detach handler - plug-in
+        // static destructors included, and hosted VST3 modules now stay loaded until here.
+        juce::Process::terminate();
+#endif
         std::_Exit(0);
     }
 

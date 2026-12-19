@@ -127,7 +127,7 @@ ProjectManager::LoadInspection inspectLoad(
             for (const auto& take : clip.audio().takes)
                 inspectPath(take.filePath);
 
-    int unavailable = 0;
+    int unavailable = staged.unavailableImportedPlugins;
     const auto inspectTrack = [&](const TrackInfo& track) {
         inspectElements(track.chain.fxChainElements, availableDeviceCatalogIds, unavailable);
         for (const auto& device : track.chain.postFxChainElements)
@@ -167,6 +167,7 @@ void ProjectApiLive::openProjectAsync(const juce::File& source, ProjectOpenOptio
     loadOptions.shouldCancel = [cancelled = options.cancelled] {
         return cancelled && cancelled->load(std::memory_order_acquire);
     };
+    loadOptions.waveform = std::move(options.waveform);
     loadOptions.inspect = [available = std::move(options.availableDeviceCatalogIds)](
                               const StagedProjectData& staged) {
         return inspectLoad(staged, available);
@@ -221,6 +222,8 @@ void ProjectApiLive::saveProjectAsAsync(const juce::File& destination, ProjectSa
         } else if (!destination.hasFileExtension(".mgd")) {
             result.status = ProjectFileOperationStatus::InvalidFormat;
         } else if (!options.overwrite && target.existsAsFile()) {
+            result.status = ProjectFileOperationStatus::Conflict;
+        } else if (options.mayCommit && !options.mayCommit()) {
             result.status = ProjectFileOperationStatus::Conflict;
         } else {
             const auto transfer = options.copyMedia ? ProjectManager::MediaTransfer::Copy

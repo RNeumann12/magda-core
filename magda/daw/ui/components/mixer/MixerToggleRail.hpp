@@ -13,14 +13,7 @@
 
 namespace magda {
 
-/**
- * @brief Vertical icon rail on the left edge of MixerView.
- *
- * One toggle per optional mixer pane (sends, I/O routing, monitor, mini
- * oscilloscope, mini spectrum, mini FX chain). State is persisted in
- * Config (mixerShowSends, mixerShowRouting, etc.) — `onToggleChanged` fires
- * after Config is updated so the view can relayout.
- */
+/** @brief Mixer toolbar for channel sections, analysis, and track width. */
 class MixerToggleRail : public juce::Component, public MixAnalysisService::Listener {
   public:
     MixerToggleRail();
@@ -32,24 +25,17 @@ class MixerToggleRail : public juce::Component, public MixAnalysisService::Liste
     // MixAnalysisService::Listener -- reflect busy/capturing on the analyze button.
     void mixAnalysisChanged() override;
 
-    static constexpr int RAIL_WIDTH = 36;
+    static constexpr int HEIGHT = 34;
+    static constexpr int WIDTH_PRESETS_AREA = 84;
 
     // Fired after a toggle is flipped and Config has been updated.
     std::function<void()> onToggleChanged;
 
   private:
     std::unique_ptr<SvgButton> analyzeButton_;  // whole-mix analysis (action, not a toggle)
-    std::unique_ptr<SvgButton> sendsButton_;
-    std::unique_ptr<SvgButton> routingButton_;
-    std::unique_ptr<SvgButton> monitorButton_;
-    std::unique_ptr<SvgButton> oscilloscopeButton_;
-    std::unique_ptr<SvgButton> spectrumButton_;
-    std::unique_ptr<SvgButton> fxChainButton_;
+    std::unique_ptr<SvgButton> sectionsButton_;
 
-    void setupButton(std::unique_ptr<SvgButton>& btn, const juce::String& name, const char* svgData,
-                     size_t svgSize, const juce::String& tooltip, bool initialState,
-                     std::function<void(bool)> setter);
-    static void applyToggleState(SvgButton* btn, bool on);
+    void showSectionsMenu();
 
     // Analyze action: opens the measured-findings modal (offline render); the
     // button reflects the service's busy state.

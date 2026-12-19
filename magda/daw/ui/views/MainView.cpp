@@ -47,6 +47,7 @@
 #include "core/controllers/MidiLearnCoordinator.hpp"
 #include "project/ProjectManager.hpp"
 #include "ui/components/timeline/PlayheadStyle.hpp"
+#include "ui/state/MixedMeterGrid.hpp"
 
 namespace magda {
 
@@ -241,13 +242,17 @@ void MainView::setupComponents() {
     addAndMakeVisible(*playheadComponent);
     playheadComponent->toFront(false);
 
-    // Create fixed aux track section (above master)
+    // Returns scroll together inside their own band above the master.
     auxHeadersPanel = std::make_unique<AuxHeadersPanel>();
-    addAndMakeVisible(*auxHeadersPanel);
-    auxHeadersPanel->setVisible(false);
     auxContentPanel = std::make_unique<AuxContentPanel>();
-    addAndMakeVisible(*auxContentPanel);
-    auxContentPanel->setVisible(false);
+    auxBandContent.addAndMakeVisible(*auxHeadersPanel);
+    auxBandContent.addAndMakeVisible(*auxContentPanel);
+    auxBandViewport = std::make_unique<juce::Viewport>();
+    auxBandViewport->setViewedComponent(&auxBandContent, false);
+    auxBandViewport->setScrollBarsShown(true, false);
+    auxBandViewport->setScrollBarThickness(ARRANGEMENT_SCROLLBAR_SIZE);
+    auxBandViewport->setTitle("Returns");
+    addChildComponent(*auxBandViewport);
 
     // Create fixed master track row at bottom (matching track panel style)
     masterHeaderPanel = std::make_unique<MasterHeaderPanel>();
@@ -344,6 +349,7 @@ void MainView::setupComponents() {
                 // rangeHeight 0->1 maps to zoom 0.5->3.0
                 double newVerticalZoom = juce::jlimit(0.5, 3.0, 0.5 + rangeHeight * 2.5);
                 verticalZoom = newVerticalZoom;
+                ProjectManager::getInstance().getMutableProjectInfo().verticalZoom = verticalZoom;
 
                 // Update track heights FIRST so getTotalTracksHeight reflects the
                 // new zoom. Then compute scroll position from the scaled total.
@@ -401,53 +407,64 @@ void MainView::setupComponents() {
     editToolButton = std::make_unique<CurrentEditToolButton>(EditToolState::arrangement(),
                                                              kArrangementToolTooltips);
     styleCornerButton(*editToolButton);
+    editToolButton->setTitle("Edit tools");
+    editToolButton->setWantsKeyboardFocus(true);
 
-    setupCornerButton(zoomFitButton, "ZoomFit", BinaryData::zoom_out_map_svg,
+    setupCornerButton(zoomMenuButton, "Zoom", BinaryData::zoom_out_map_svg,
                       BinaryData::zoom_out_map_svgSize);
-    zoomFitButton->onClick = [this]() { resetZoomToFitTimeline(); };
-    zoomFitButton->setTooltip("Zoom to fit timeline");
-
-    setupCornerButton(zoomSelButton, "ZoomSel", BinaryData::fit_width_svg,
-                      BinaryData::fit_width_svgSize);
-    zoomSelButton->onClick = [this]() { zoomToSelection(); };
-    zoomSelButton->setTooltip("Zoom to selection");
-
-    setupCornerButton(markerLaneToggleButton, "MarkerLaneToggle", BinaryData::location_svg,
-                      BinaryData::location_svgSize);
-    markerLaneToggleButton->setClickingTogglesState(true);
-    markerLaneToggleButton->setToggleState(markerLaneVisible_, juce::dontSendNotification);
-    markerLaneToggleButton->onClick = [this]() {
-        markerLaneVisible_ = markerLaneToggleButton->getToggleState();
-        markerLaneToggleButton->setTooltip(markerLaneVisible_ ? "Hide marker lane"
-                                                              : "Show marker lane");
-        markerLane->setVisible(markerLaneShown());
-        timeline->setMarkerLaneVisible(markerLaneVisible_);
-        resized();
+    zoomMenuButton->setTooltip("Timeline zoom");
+    zoomMenuButton->setWantsKeyboardFocus(true);
+    zoomMenuButton->onClick = [this] {
+        juce::Component::SafePointer<MainView> view(this);
+        const auto shown = [this](CornerButton button) {
+            return cornerButtonShown(currentViewMode_, button);
+        };
+        juce::PopupMenu menu;
+        if (shown(CornerButton::ZoomToFit))
+            menu.addItem("Fit timeline", [view] {
+                if (view != nullptr)
+                    view->resetZoomToFitTimeline();
+            });
+        if (shown(CornerButton::ZoomToSelection))
+            menu.addItem("Zoom to selection", [view] {
+                if (view != nullptr)
+                    view->zoomToSelection();
+            });
+        if (shown(CornerButton::ZoomToLoop))
+            menu.addItem("Zoom to loop region", timelineController->getState().loop.isValid(),
+                         false, [view] {
+                             if (view != nullptr) {
+                                 const auto& loop = view->timelineController->getState().loop;
+                                 if (loop.isValid())
+                                     view->timelineController->dispatch(
+                                         ZoomToFitBeatsEvent{loop.startBeats, loop.endBeats, 0.05});
+                             }
+                         });
+        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(zoomMenuButton.get()));
     };
-    markerLaneToggleButton->setTooltip(markerLaneVisible_ ? "Hide marker lane"
-                                                          : "Show marker lane");
 
-    setupCornerButton(secondsRulerToggleButton, "SecondsRulerToggle", BinaryData::clock_svg,
-                      BinaryData::clock_svgSize);
-    secondsRulerToggleButton->setClickingTogglesState(true);
-    secondsRulerToggleButton->setToggleState(secondsRulerVisible_, juce::dontSendNotification);
-    secondsRulerToggleButton->onClick = [this]() {
-        secondsRulerVisible_ = secondsRulerToggleButton->getToggleState();
-        secondsRulerToggleButton->setTooltip(secondsRulerVisible_ ? "Hide seconds ruler"
-                                                                  : "Show seconds ruler");
-        timeline->setSecondsRulerVisible(secondsRulerVisible_);
+    setupCornerButton(rulerMenuButton, "Ruler", BinaryData::clock_svg, BinaryData::clock_svgSize);
+    rulerMenuButton->setTooltip("Ruler display");
+    rulerMenuButton->setWantsKeyboardFocus(true);
+    rulerMenuButton->onClick = [this] {
+        juce::Component::SafePointer<MainView> view(this);
+        juce::PopupMenu menu;
+        menu.addItem("Marker lane", true, markerLaneVisible_, [view] {
+            if (view != nullptr) {
+                view->markerLaneVisible_ = !view->markerLaneVisible_;
+                view->markerLane->setVisible(view->markerLaneShown());
+                view->timeline->setMarkerLaneVisible(view->markerLaneVisible_);
+                view->resized();
+            }
+        });
+        menu.addItem("Seconds ruler", true, secondsRulerVisible_, [view] {
+            if (view != nullptr) {
+                view->secondsRulerVisible_ = !view->secondsRulerVisible_;
+                view->timeline->setSecondsRulerVisible(view->secondsRulerVisible_);
+            }
+        });
+        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(rulerMenuButton.get()));
     };
-    secondsRulerToggleButton->setTooltip("Show seconds ruler");
-
-    setupCornerButton(zoomLoopButton, "ZoomLoop", BinaryData::fit_loop_svg,
-                      BinaryData::fit_loop_svgSize);
-    zoomLoopButton->onClick = [this]() {
-        const auto& loop = timelineController->getState().loop;
-        if (loop.isValid()) {
-            timelineController->dispatch(ZoomToFitBeatsEvent{loop.startBeats, loop.endBeats, 0.05});
-        }
-    };
-    zoomLoopButton->setTooltip("Zoom to loop region");
 
     // Three small dots for compact, two for medium, one big dot for large.
     setupCornerButton(trackSmallButton, "TrackSmall", BinaryData::track_height_compact_svg,
@@ -518,15 +535,20 @@ void MainView::setupComponents() {
         ioToggleButton->setActive(trackHeadersPanel->isIORoutingVisible());
         resized();
         updateContentSizes();
+        if (onHeaderWidthChanged)
+            onHeaderWidthChanged();
     };
     ioToggleButton->setTooltip("Toggle I/O routing");
+    ioToggleButton->setTitle("I/O routing");
+    ioToggleButton->setWantsKeyboardFocus(true);
     ioToggleButton->setActive(trackHeadersPanel->isIORoutingVisible());
 
-    setupCornerButton(addTrackButton, "AddTrack", BinaryData::add_svg, BinaryData::add_svgSize);
+    setupCornerButton(addTrackButton, "Add Track", BinaryData::add_svg, BinaryData::add_svgSize);
     addTrackButton->onClick = [this]() {
         TrackHeadersPanel::showAddTrackMenu(addTrackButton->getScreenBounds());
     };
     addTrackButton->setTooltip("Add track");
+    addTrackButton->setWantsKeyboardFocus(true);
 
     // Footer corner toggle for the master track: hide icon when it's visible,
     // show icon when it's hidden (the hide control lives here, not in the
@@ -661,6 +683,7 @@ void MainView::dispatchArrangementGesture(const ResolvedGesture& gesture) {
 
 void MainView::applyVerticalZoom(double newVerticalZoom) {
     verticalZoom = juce::jlimit(0.5, 3.0, newVerticalZoom);
+    ProjectManager::getInstance().getMutableProjectInfo().verticalZoom = verticalZoom;
 
     trackContentPanel->setVerticalZoom(verticalZoom);
     trackHeadersPanel->setVerticalZoom(verticalZoom);
@@ -717,8 +740,6 @@ void MainView::timelineStateChanged(const TimelineState& state, ChangeFlags chan
         hasMarkers_ = hasMarkers;
         // The lane folds away with the last marker and opens with the first; the toggle follows.
         markerLaneVisible_ = hasMarkers;
-        markerLaneToggleButton->setToggleState(hasMarkers, juce::dontSendNotification);
-        markerLaneToggleButton->setTooltip(hasMarkers ? "Hide marker lane" : "Show marker lane");
         markerLane->setVisible(markerLaneShown());
         timeline->setMarkerLaneVisible(markerLaneVisible_);
         resized();
@@ -981,9 +1002,8 @@ void MainView::updateModeContent() {
     masterHeaderPanel->setVisible(!replaced && masterVisible_);
     masterOutputPanel->setVisible(!replaced && masterVisible_);
     masterContentPanel->setVisible(!replaced && masterVisible_);
+    auxBandViewport->setVisible(!replaced && auxVisible_);
     if (replaced) {
-        auxHeadersPanel->setVisible(false);
-        auxContentPanel->setVisible(false);
         masterAutomationHeaderPanel->setVisible(false);
         masterAutomationViewport->setVisible(false);
     }
@@ -1036,8 +1056,12 @@ void MainView::paint(juce::Graphics& g) {
         g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER));
         g.fillRect(cornerBottomBorderLine);
     }
+    if (!cornerGroupDivider.isEmpty()) {
+        g.setColour(ActiveTheme::getBorderColour());
+        g.fillRect(cornerGroupDivider);
+    }
     if (!ioLabelsStrip.isEmpty())
-        TrackHeadersPanel::paintIOLabels(g, ioLabelsStrip, cornerButtonsRow);
+        TrackHeadersPanel::paintIOLabels(g, ioLabelsStrip, ioToggleBounds);
     if (!markerCornerRightBorderLine.isEmpty()) {
         g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER));
         g.fillRect(markerCornerRightBorderLine);
@@ -1062,6 +1086,11 @@ void MainView::paint(juce::Graphics& g) {
 int MainView::headerColumnWidth() const {
     const bool io = trackHeadersPanel != nullptr && trackHeadersPanel->isIORoutingVisible();
     return trackHeaderWidth + (io ? TrackHeadersPanel::IO_COLUMN_WIDTH : 0);
+}
+
+int MainView::getPreferredWorkspaceWidth() const {
+    constexpr int timelineWidth = 320;
+    return headerColumnWidth() + timelineWidth;
 }
 
 juce::Rectangle<int> MainView::mainHeaderPart(juce::Rectangle<int> column) const {
@@ -1126,8 +1155,22 @@ MainView::ArrangementLayout MainView::computeArrangementLayout() const {
         result.masterAutomationContentArea = bandRow;
     }
 
-    if (auxVisible_) {
-        auto auxRowArea = bounds.removeFromBottom(auxSectionHeight);
+    const int availableTrackHeight =
+        juce::jmax(0, bounds.getHeight() - effectiveResizeHandleHeight - getTimelineHeight());
+    const int auxBudget = juce::jmin(
+        availableTrackHeight / 2,
+        juce::jmax(AUX_ROW_HEIGHT, (availableTrackHeight / 3 / AUX_ROW_HEIGHT) * AUX_ROW_HEIGHT));
+    const int effectiveAuxHeight = auxVisible_ ? juce::jmin(auxSectionHeight, auxBudget) : 0;
+    if (effectiveAuxHeight > 0) {
+        auto auxRowArea = bounds.removeFromBottom(effectiveAuxHeight);
+        result.auxViewportArea = auxRowArea;
+        if (effectiveAuxHeight < auxSectionHeight && auxBandViewport != nullptr) {
+            const int bar = auxBandViewport->getScrollBarThickness();
+            if (result.swapped)
+                result.auxViewportArea = result.auxViewportArea.withTrimmedLeft(-bar);
+            else
+                result.auxViewportArea = result.auxViewportArea.withTrimmedRight(-bar);
+        }
         result.auxHeadersArea =
             mainHeaderPart(headerColumn.removeFrom(auxRowArea, headerColumnWidth()));
         headerColumn.removeSpacing(auxRowArea, layout.componentSpacing);
@@ -1135,10 +1178,10 @@ MainView::ArrangementLayout MainView::computeArrangementLayout() const {
     }
 
     if (masterVisible_) {
-        bounds.removeFromBottom(MASTER_RESIZE_HANDLE_HEIGHT);
+        result.masterResizeHandleArea =
+            bounds.removeFromBottom(MASTER_RESIZE_HANDLE_HEIGHT).withX(0).withWidth(getWidth());
     }
 
-    int effectiveAuxHeight = auxVisible_ ? auxSectionHeight : 0;
     result.verticalScrollBarArea.removeFromBottom(
         horizontalScrollbarHeight + effectiveMasterHeight + effectiveResizeHandleHeight +
         effectiveAuxHeight + effectiveMasterAutomationHeight);
@@ -1245,6 +1288,7 @@ void MainView::resized() {
     masterAutomationViewport->setVisible(bandVisible);
     if (bandVisible) {
         masterAutomationHeaderPanel->setBounds(arrangementLayout.masterAutomationHeaderArea);
+        masterAutomationHeaderPanel->setTimelineOnLeft(arrangementLayout.swapped);
         masterAutomationViewport->setBounds(arrangementLayout.masterAutomationContentArea);
         masterAutomationHeaderPanel->setVerticalZoom(verticalZoom);
         masterAutomationContentPanel->setVerticalZoom(verticalZoom);
@@ -1254,9 +1298,22 @@ void MainView::resized() {
         masterAutomationContentPanel->setScrollX(timelineController->getState().zoom.scrollX);
     }
 
-    if (auxVisible_) {
-        auxHeadersPanel->setBounds(arrangementLayout.auxHeadersArea);
-        auxContentPanel->setBounds(arrangementLayout.auxContentArea);
+    const auto auxArea = arrangementLayout.auxViewportArea;
+    const bool showAuxBand = !auxArea.isEmpty() && !trackAreaReplaced();
+    auxBandViewport->setVisible(showAuxBand);
+    if (showAuxBand) {
+        const bool overflow = auxSectionHeight > auxArea.getHeight();
+        const int bar = overflow ? auxBandViewport->getScrollBarThickness() : 0;
+        const int contentX = auxArea.getX() + (arrangementLayout.swapped ? bar : 0);
+        auxBandViewport->setScrollBarPosition(!arrangementLayout.swapped, true);
+        auxBandViewport->setBounds(auxArea);
+        auxBandContent.setSize(auxArea.getWidth() - bar, auxSectionHeight);
+        auxHeadersPanel->setBounds(
+            arrangementLayout.auxHeadersArea.translated(-contentX, -auxArea.getY())
+                .withHeight(auxSectionHeight));
+        auxContentPanel->setBounds(
+            arrangementLayout.auxContentArea.translated(-contentX, -auxArea.getY())
+                .withHeight(auxSectionHeight));
     }
 
     {
@@ -1300,55 +1357,65 @@ void MainView::resized() {
             repaint(cornerBottomBorderLine.expanded(1));
         cornerBottomBorderLine = juce::Rectangle<int>(lineX, cornerArea.getBottom() - 1, lineW, 1);
 
-        // One row: the I/O toggle at the outer edge, over the I/O column it shows; the rest from
-        // the inner side, then the mode's controls. On a narrow header the zooms drop out, loop
-        // first. A mode can hide any of them (#3610).
+        // The I/O toggle sits over the I/O column it shows; track creation at the track edge, then
+        // the edit, zoom and ruler controls, then the mode's controls. A mode can hide any (#3610).
         const auto shown = [this](CornerButton button) {
             return cornerButtonShown(currentViewMode_, button);
         };
-        SideColumn btnSide(!arrangementLayout.swapped);
-        SideColumn axisSide(arrangementLayout.swapped);
         const bool ioShown = shown(CornerButton::IO);
+        const bool showIO = ioShown && trackHeadersPanel->isIORoutingVisible();
+        const SideColumn trackSide(!arrangementLayout.swapped);
+        const SideColumn timelineSide(arrangementLayout.swapped);
+        auto toolbar = row.getIntersection(mainHeaderPart(cornerArea));
+        juce::Rectangle<int> ioStrip;
         ioToggleButton->setVisible(ioShown);
+        ioToggleBounds = {};
         if (ioShown) {
-            ioToggleButton->setBounds(axisSide.removeFrom(row, btnSize));
-            axisSide.removeSpacing(row, gap);
+            ioStrip = showIO ? timelineSide.removeFrom(row, TrackHeadersPanel::IO_COLUMN_WIDTH)
+                             : timelineSide.removeFrom(toolbar, btnSize + gap);
+            ioToggleBounds =
+                timelineSide.removeFrom(ioStrip, btnSize).withSizeKeepingCentre(btnSize, btnSize);
+            ioToggleButton->setBounds(ioToggleBounds);
         }
-        const std::array<std::pair<SvgButton*, CornerButton>, 7> rowButtons{
-            {{zoomFitButton.get(), CornerButton::ZoomToFit},
-             {zoomSelButton.get(), CornerButton::ZoomToSelection},
-             {zoomLoopButton.get(), CornerButton::ZoomToLoop},
-             {markerLaneToggleButton.get(), CornerButton::MarkerLane},
-             {secondsRulerToggleButton.get(), CornerButton::SecondsRuler},
-             {editToolButton.get(), CornerButton::EditTool},
-             {addTrackButton.get(), CornerButton::AddTrack}}};
-        int kept = 0;
-        for (const auto& [button, id] : rowButtons) {
-            button->setVisible(shown(id));
-            kept += button->isVisible() ? 1 : 0;
+
+        constexpr int groupGap = 9;
+        const std::array<std::pair<SvgButton*, bool>, 4> candidates{
+            {{addTrackButton.get(), shown(CornerButton::AddTrack)},
+             {editToolButton.get(), shown(CornerButton::EditTool)},
+             {zoomMenuButton.get(), shown(CornerButton::ZoomToFit) ||
+                                        shown(CornerButton::ZoomToSelection) ||
+                                        shown(CornerButton::ZoomToLoop)},
+             {rulerMenuButton.get(),
+              shown(CornerButton::MarkerLane) || shown(CornerButton::SecondsRuler)}}};
+        std::vector<SvgButton*> buttons;
+        for (const auto& [button, visible] : candidates) {
+            button->setVisible(visible);
+            if (visible)
+                buttons.push_back(button);
         }
-        const int fitting = (row.getWidth() + gap) / (btnSize + gap);
-        int toDrop = juce::jmax(0, kept - fitting);
-        for (auto* button : {zoomLoopButton.get(), zoomFitButton.get(), zoomSelButton.get()}) {
-            if (toDrop > 0 && button->isVisible()) {
-                button->setVisible(false);
-                --toDrop;
+        const int count = static_cast<int>(buttons.size());
+        const bool grouped = addTrackButton->isVisible() && count > 1;
+        int remaining = toolbar.getWidth() - count * btnSize - juce::jmax(0, count - 2) * gap -
+                        (grouped ? groupGap : 0);
+        cornerGroupDivider = {};
+        for (auto* button : buttons) {
+            const bool canLabel =
+                button != editToolButton.get() && remaining >= button->getLabelledWidth() - btnSize;
+            button->setLabelVisible(canLabel);
+            const int width = canLabel ? button->getLabelledWidth() : btnSize;
+            button->setBounds(trackSide.removeFrom(toolbar, width));
+            remaining -= width - btnSize;
+            if (button == addTrackButton.get() && grouped) {
+                const auto separator = trackSide.removeFrom(toolbar, groupGap);
+                cornerGroupDivider = separator.withSizeKeepingCentre(1, btnSize - 4);
+            } else {
+                trackSide.removeSpacing(toolbar, gap);
             }
         }
-        cornerButtonsRow = {};
-        for (const auto& [button, id] : rowButtons) {
-            if (!button->isVisible())
-                continue;
-            button->setBounds(btnSide.removeFrom(row, btnSize));
-            btnSide.removeSpacing(row, gap);
-            // The I/O labels give way to these.
-            cornerButtonsRow = cornerButtonsRow.getUnion(button->getBounds());
-        }
-        if (auto* controls = modeCorner_.get()) {
-            controls->setBounds(btnSide.removeFrom(
-                row, juce::jlimit(0, juce::jmax(0, row.getWidth()), modeCorner_.preferredWidth())));
-            cornerButtonsRow = cornerButtonsRow.getUnion(controls->getBounds());
-        }
+        if (auto* controls = modeCorner_.get())
+            controls->setBounds(
+                trackSide.removeFrom(toolbar, juce::jlimit(0, juce::jmax(0, toolbar.getWidth()),
+                                                           modeCorner_.preferredWidth())));
 
         // The track heights stack in the block atop the vertical scrollbar, beside the ruler.
         const bool heightsShown = shown(CornerButton::TrackHeights);
@@ -1362,12 +1429,7 @@ void MainView::resized() {
              {trackSmallButton.get(), trackMediumButton.get(), trackLargeButton.get()})
             button->setBounds(heights.removeFromTop(heightBtn));
 
-        auto ioStrip = cornerArea;
-        ioLabelsStrip = ioShown && trackHeadersPanel->isIORoutingVisible()
-                            ? axisSide.removeFrom(ioStrip, TrackHeadersPanel::IO_COLUMN_WIDTH)
-                                  .withY(row.getY())
-                                  .withHeight(row.getHeight())
-                            : juce::Rectangle<int>();
+        ioLabelsStrip = showIO ? ioStrip : juce::Rectangle<int>{};
         repaint(ioLabelsStrip);
     }
 
@@ -1450,11 +1512,13 @@ void MainView::setHorizontalZoom(double zoomFactor) {
     timelineController->dispatch(SetZoomEvent{zoomFactor});
 }
 
-void MainView::setVerticalZoom(double zoomFactor) {
-    // Vertical zoom is still managed locally for now
-    // TODO: Move to TimelineController when vertical zoom events are added
-    verticalZoom = juce::jmax(0.5, juce::jmin(3.0, zoomFactor));
-    updateContentSizes();
+void MainView::restoreVerticalView(double zoomFactor, int scrollY) {
+    applyVerticalZoom(zoomFactor);
+    trackContentViewport->setViewPosition(trackContentViewport->getViewPositionX(), scrollY);
+    const int clampedY = trackContentViewport->getViewPositionY();
+    trackHeadersViewport->setViewPosition(0, clampedY);
+    ProjectManager::getInstance().getMutableProjectInfo().scrollY = clampedY;
+    updateVerticalZoomScrollBar();
 }
 
 void MainView::scrollToTrack(int trackIndex) {
@@ -1674,6 +1738,7 @@ void MainView::scrollBarMoved(juce::ScrollBar* scrollBarThatHasMoved, double /*n
 
         int scrollY = trackContentViewport->getViewPositionY();
         trackHeadersViewport->setViewPosition(0, scrollY);
+        ProjectManager::getInstance().getMutableProjectInfo().scrollY = scrollY;
 
         // Update zoom scroll bar (skip if we're handling a ZoomScrollBar change)
         if (!isUpdatingFromVerticalZoomScrollBar) {
@@ -1978,6 +2043,8 @@ void MainView::mouseDrag(const juce::MouseEvent& event) {
             trackHeaderWidth = newWidth;
             resized();
             repaint();
+            if (onHeaderWidthChanged)
+                onHeaderWidthChanged();
         }
 
         lastMouseX = event.x;  // Update for next drag event
@@ -2071,19 +2138,7 @@ void MainView::paintResizeHandle(juce::Graphics& g) {
 }
 
 juce::Rectangle<int> MainView::getMasterResizeHandleArea() const {
-    // Return empty area if master is not visible
-    if (!masterVisible_) {
-        return {};
-    }
-
-    // Position the resize handle in the gap between track content and master strip.
-    // The horizontal scrollbar row is a fixed-height reservation, so the handle
-    // stays put while the bar fades in/out within that slot.
-    int effectiveAuxHeight = auxVisible_ ? auxSectionHeight : 0;
-    int horizontalScrollbarHeight = MainViewScrollContainer::HORIZONTAL_BAR_HEIGHT;
-    int resizeHandleY = getHeight() - horizontalScrollbarHeight - masterStripHeight -
-                        MASTER_RESIZE_HANDLE_HEIGHT - effectiveAuxHeight;
-    return {0, resizeHandleY, getWidth(), MASTER_RESIZE_HANDLE_HEIGHT};
+    return computeArrangementLayout().masterResizeHandleArea;
 }
 
 void MainView::paintMasterResizeHandle(juce::Graphics& g) {
@@ -2129,6 +2184,7 @@ void MainView::zoomToSelection() {
 
 void MainView::setAllTrackHeights(int height) {
     verticalZoom = 1.0;
+    ProjectManager::getInstance().getMutableProjectInfo().verticalZoom = verticalZoom;
     trackHeadersPanel->setVerticalZoom(verticalZoom);
     trackContentPanel->setVerticalZoom(verticalZoom);
 
@@ -2158,19 +2214,26 @@ void MainView::createLoopFromSelection() {
 }
 
 void MainView::setupSelectionCallbacks() {
-    // Set up snap to grid callback for track content panel
-    // This uses the controller's state for snapping
-    trackContentPanel->snapBeatsToGrid = [this](double beats) {
-        return timelineController->getState().snapBeatsToGrid(beats);
+    const auto snapArrangementBeat = [this](double beat) {
+        const auto& state = timelineController->getState();
+        const auto& project = ProjectManager::getInstance().getCurrentProjectInfo();
+        if (state.display.snapEnabled && state.display.gridQuantize.autoGrid &&
+            state.display.timeDisplayMode == TimeDisplayMode::BarsBeats &&
+            !project.meterChanges.empty()) {
+            if (const auto* map = timelineController->tempoMap())
+                return snapToMixedMeterGrid(project, *map, state.display.gridQuantize,
+                                            state.zoom.horizontalZoom,
+                                            LayoutConfig::getInstance().minGridPixelSpacing, beat);
+        }
+        return state.snapBeatsToGrid(beat);
     };
+    trackContentPanel->snapBeatsToGrid = snapArrangementBeat;
     trackContentPanel->getGridSpacingBeats = [this]() -> double {
         return timelineController->getState().getSnapBeatFraction();
     };
     // Master automation band (tempo, master volume) snaps to the same grid.
     if (masterAutomationContentPanel) {
-        masterAutomationContentPanel->snapBeatToGrid = [this](double beats) {
-            return timelineController->getState().snapBeatsToGrid(beats);
-        };
+        masterAutomationContentPanel->snapBeatToGrid = snapArrangementBeat;
         masterAutomationContentPanel->getGridSpacingBeats = [this]() -> double {
             return timelineController->getState().getSnapBeatFraction();
         };
@@ -2861,11 +2924,7 @@ void MainView::tracksChanged() {
     }
 
     auxSectionHeight = auxCount * AUX_ROW_HEIGHT;
-    bool newAuxVisible = auxCount > 0;
-
-    auxVisible_ = newAuxVisible;
-    auxHeadersPanel->setVisible(auxVisible_ && !trackAreaReplaced());
-    auxContentPanel->setVisible(auxVisible_ && !trackAreaReplaced());
+    auxVisible_ = auxCount > 0;
     auxContentPanel->setAuxTrackCount(auxCount);
     resized();
 }

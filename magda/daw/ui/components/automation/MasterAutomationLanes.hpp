@@ -33,7 +33,7 @@ int masterAutomationBandHeight(double verticalZoom);
 /**
  * @brief Fixed left-column header for the master automation band: paints each
  *        master lane's header (name + value ticks) and hosts its snap / bypass /
- *        delete buttons. Mirrors TrackHeadersPanel's per-lane headers via the
+ *        options buttons. Mirrors TrackHeadersPanel's per-lane headers via the
  *        shared AutomationLaneHeader helpers, but for the master channel.
  */
 class MasterAutomationHeaderPanel : public juce::Component, public AutomationManagerListener {
@@ -42,6 +42,7 @@ class MasterAutomationHeaderPanel : public juce::Component, public AutomationMan
     ~MasterAutomationHeaderPanel() override;
 
     void setVerticalZoom(double zoom);
+    void setTimelineOnLeft(bool onLeft);
 
     void paint(juce::Graphics& g) override;
     void resized() override;
@@ -56,6 +57,7 @@ class MasterAutomationHeaderPanel : public juce::Component, public AutomationMan
 
     std::vector<std::unique_ptr<AutoLaneHeaderButtons>> buttons_;
     double verticalZoom_ = 1.0;
+    bool timelineOnLeft_ = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MasterAutomationHeaderPanel)
 };

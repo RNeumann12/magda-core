@@ -47,6 +47,19 @@ struct RemoteJobArtifact {
     bool operator==(const RemoteJobArtifact&) const = default;
 };
 
+/** Internal file identity and render settings. Never serialised as part of a job DTO. */
+struct RenderMeasurementSource {
+    juce::File file;
+    juce::int64 size = 0;
+    juce::Time modified;
+    double startBeat = 0.0;
+    double endBeat = 0.0;
+    double tailSeconds = 0.0;
+    bool trackEffects = true;
+    bool masterEffects = true;
+    bool normalised = false;
+};
+
 struct RemoteJobDto {
     juce::String id;
     juce::String kind;
@@ -65,6 +78,7 @@ struct RemoteJobDto {
     juce::var result;
     std::optional<Error> error;
     std::vector<RemoteJobArtifact> artifacts;
+    std::optional<RenderMeasurementSource> renderMeasurement;
 };
 
 const char* toString(RemoteJobState state);
@@ -113,7 +127,8 @@ class RemoteJobManager {
      * before publishing a project transition or final artifact.
      */
     bool complete(const juce::String& id, juce::var result, Revision currentRevision,
-                  std::vector<RemoteJobArtifact> artifacts = {});
+                  std::vector<RemoteJobArtifact> artifacts = {},
+                  std::optional<RenderMeasurementSource> renderMeasurement = {});
     bool fail(const juce::String& id, Error error, Revision currentRevision);
     bool unsupported(const juce::String& id, const juce::String& message, Revision currentRevision);
 
@@ -141,7 +156,8 @@ class RemoteJobManager {
     void notifyChanged();
     bool finish(const juce::String& id, RemoteJobState state, juce::var result,
                 std::optional<Error> error, Revision currentRevision,
-                std::vector<RemoteJobArtifact> artifacts);
+                std::vector<RemoteJobArtifact> artifacts,
+                std::optional<RenderMeasurementSource> renderMeasurement = {});
 
     const Options options_;
     std::mutex mutex_;

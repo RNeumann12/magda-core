@@ -23,7 +23,7 @@ using BandArray = std::array<float, kNumMaskingBands>;
 // when bandsOut is given. computeMaskingBandsDb rebuilds an FFT per call, so a
 // song-average only samples ~128 frames rather than every block.
 sdk::LevelsSnapshot measure(const juce::AudioBuffer<float>& buf, double sr, BandArray* bandsOut,
-                            bool enableTruePeak) {
+                            bool enableTruePeak, const std::function<void()>& checkpoint = {}) {
     sdk::TrackMeasurer m;
     m.prepare(sr, kBlock, enableTruePeak);
     if (bandsOut != nullptr)
@@ -40,6 +40,8 @@ sdk::LevelsSnapshot measure(const juce::AudioBuffer<float>& buf, double sr, Band
     int blockIdx = 0;
 
     for (int pos = 0; pos < len; pos += kBlock, ++blockIdx) {
+        if (checkpoint)
+            checkpoint();
         const int n = juce::jmin(kBlock, len - pos);
         const float* chans[2];
         chans[0] = buf.getReadPointer(0) + pos;
@@ -137,7 +139,8 @@ SpectralFeatures spectralFeatures(const BandArray& bandsDb) {
     return f;
 }
 
-void stereoCorrWidth(const juce::AudioBuffer<float>& buf, float& corr, float& width) {
+void stereoCorrWidth(const juce::AudioBuffer<float>& buf, float& corr, float& width,
+                     const std::function<void()>& checkpoint = {}) {
     if (buf.getNumChannels() < 2) {
         corr = 1.0f;
         width = 0.0f;
@@ -148,6 +151,8 @@ void stereoCorrWidth(const juce::AudioBuffer<float>& buf, float& corr, float& wi
     const int n = buf.getNumSamples();
     double sumLR = 0, sumLL = 0, sumRR = 0, sumMid = 0, sumSide = 0;
     for (int i = 0; i < n; ++i) {
+        if (checkpoint && (i & 4095) == 0)
+            checkpoint();
         const double xl = l[i], xr = r[i];
         sumLR += xl * xr;
         sumLL += xl * xl;
@@ -183,15 +188,16 @@ MixAnalysisData::Track snapshotToMix(const juce::String& name, const std::string
 
 MixAnalysisData::Track measureToMix(const juce::AudioBuffer<float>& buf, double sr,
                                     const juce::String& name, const std::string& role,
-                                    bool truePeak, BandArray& bandsOut) {
-    auto mix = snapshotToMix(name, role, measure(buf, sr, &bandsOut, truePeak));
+                                    bool truePeak, BandArray& bandsOut,
+                                    const std::function<void()>& checkpoint = {}) {
+    auto mix = snapshotToMix(name, role, measure(buf, sr, &bandsOut, truePeak, checkpoint));
     mix.tonalDb = collapseToMacro(bandsOut);
     mix.bandsDb.assign(bandsOut.begin(), bandsOut.end());
     const auto sf = spectralFeatures(bandsOut);
     mix.spectralCentroidHz = sf.centroidHz;
     mix.spectralFlatness = sf.flatness;
     mix.spectralRolloffHz = sf.rolloffHz;
-    stereoCorrWidth(buf, mix.correlation, mix.width);
+    stereoCorrWidth(buf, mix.correlation, mix.width, checkpoint);
     return mix;
 }
 
@@ -215,9 +221,10 @@ std::vector<SectionBound> autoSections(int total, int n) {
 
 MixAnalysisData::Track MixAnalysisInput::fingerprint(const juce::AudioBuffer<float>& buf, double sr,
                                                      const juce::String& name,
-                                                     const std::string& role) {
+                                                     const std::string& role,
+                                                     const std::function<void()>& checkpoint) {
     BandArray bands{};
-    return measureToMix(buf, sr, name, role, /*truePeak*/ true, bands);
+    return measureToMix(buf, sr, name, role, /*truePeak*/ true, bands, checkpoint);
 }
 
 MixAnalysisData MixAnalysisInput::build(double sr, const std::vector<Source>& tracks,

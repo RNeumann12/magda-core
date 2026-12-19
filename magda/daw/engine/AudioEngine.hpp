@@ -41,6 +41,7 @@ class TrackMeasurementTap;
 namespace magda {
 
 class PhaseSource;
+struct ProjectMeterChange;
 
 struct SessionRecordingCapabilities {
     bool slotRecording = false;
@@ -74,6 +75,20 @@ enum class OfflineRenderDither {
     Shaped,
 };
 
+/** @brief The width a render's file is written at. The render itself is always stereo. */
+enum class OfflineRenderChannels {
+    Stereo,
+    Mono,  ///< L and R averaged.
+
+    /// Mono unless the side signal comes within kMonoUnlessWideSideDb of the mid:
+    /// a mono source through a chain that only adds a trace of width stays mono,
+    /// a stereo reverb does not.
+    MonoUnlessWide,
+};
+
+/// Side-to-mid energy, in dB, at or above which MonoUnlessWide keeps a render stereo.
+inline constexpr double kMonoUnlessWideSideDb = -20.0;
+
 /** @brief TPDF for 16 and 24 bit, nothing for 32-bit float. */
 inline OfflineRenderDither defaultOfflineRenderDither(int bitDepth) {
     return bitDepth >= 32 ? OfflineRenderDither::None : OfflineRenderDither::Tpdf;
@@ -99,6 +114,7 @@ struct OfflineRenderRequest {
     int blockSize = 512;
     bool shouldNormalise = false;
     float normaliseToLevelDb = 0.0f;
+    OfflineRenderChannels channels = OfflineRenderChannels::Stereo;
     bool useMasterPlugins = true;
     bool usePlugins = true;
 
@@ -344,6 +360,7 @@ class AudioEngine : public AudioEngineListener {
     virtual void setTempo(double bpm) = 0;
     virtual double getTempo() const = 0;
     virtual void setTimeSignature(int numerator, int denominator) = 0;
+    virtual void setMeterChanges(const std::vector<ProjectMeterChange>&) {}
     virtual void getTimeSignature(int& numerator, int& denominator) const = 0;
     /** Whether tempo automation drives the tempo; off plays the project tempo flat. */
     virtual void setTempoLaneFollowed(bool /*followed*/) {}

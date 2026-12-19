@@ -107,6 +107,35 @@ void clearWarpMarkers(ClipId clipId) {
     storeMarkers(clipId, {});
 }
 
+ReplaceWarpMarkersCommand::ReplaceWarpMarkersCommand(ClipId clipId, std::vector<WarpMarker> markers,
+                                                     bool enabled)
+    : clipId_(clipId), markers_(std::move(markers)), enabled_(enabled) {
+    if (const auto* event = primaryEventOf(ClipManager::getInstance().getClip(clipId_))) {
+        previous_ = event->warpMarkers;
+        previousEnabled_ = event->warpEnabled;
+        previousAnalogPitch_ = event->analogPitch;
+    }
+}
+
+void ReplaceWarpMarkersCommand::apply(const std::vector<WarpMarker>& markers, bool enabled,
+                                      bool analogPitch) {
+    auto& clips = ClipManager::getInstance();
+    if (auto* event = primaryEventOf(clips.getClip(clipId_))) {
+        event->warpMarkers = markers;
+        event->warpEnabled = enabled;
+        event->analogPitch = analogPitch;
+        clips.forceNotifyClipPropertyChanged(clipId_);
+    }
+}
+
+void ReplaceWarpMarkersCommand::execute() {
+    apply(markers_, enabled_, !enabled_ && previousAnalogPitch_);
+}
+
+void ReplaceWarpMarkersCommand::undo() {
+    apply(previous_, previousEnabled_, previousAnalogPitch_);
+}
+
 // =============================================================================
 // AddWarpMarkerCommand
 // =============================================================================

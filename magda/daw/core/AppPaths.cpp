@@ -214,6 +214,22 @@ juce::File configFile() {
     return alwaysOSDefault().getChildFile("config.json");
 }
 
+juce::File isolatedTestScratchDirectory() {
+    if (envVar("MAGDA_TEST_INSTANCE") != "1")
+        return {};
+
+    const auto config = envVar("MAGDA_CONFIG_FILE");
+    if (!juce::File::isAbsolutePath(config))
+        return {};
+
+    for (const auto* name :
+         {"MAGDA_DATA_DIR", "MAGDA_PRESETS_DIR", "MAGDA_RENDER_DIR", "MAGDA_AGENTS_DIR"}) {
+        if (!juce::File::isAbsolutePath(envVar(name)))
+            return {};
+    }
+    return juce::File(config).getSiblingFile("tmp");
+}
+
 juce::File pluginMetadataFile() {
     return dataDir().getChildFile("plugin_metadata.db");
 }

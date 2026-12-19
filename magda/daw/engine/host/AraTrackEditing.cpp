@@ -119,6 +119,13 @@ class AraTrackEditing::Binding final : public ExternalDevice::Attachment {
     void editorOpened() override {
         // The editor shows, and the plugin analyses, what the selection names.
         document_->ara->select(extension_, keys());
+        // Again once the window is up: a plugin may drop a selection sent before its view
+        // exists. After a restore RePitch has nothing new to analyse, so it showed "no audio
+        // detected" though it played its edits (2026-12-17).
+        juce::Timer::callAfterDelay(kReselectMs, [alive = std::weak_ptr<int>(alive_), this] {
+            if (alive.lock() != nullptr)
+                document_->ara->select(extension_, keys());
+        });
     }
 
     TrackId track() const {
@@ -173,6 +180,9 @@ class AraTrackEditing::Binding final : public ExternalDevice::Attachment {
     juce::ARAHostModel::PlaybackRendererInterface playback_;
     juce::ARAHostModel::EditorRendererInterface editor_;
     std::set<EventKey> assigned_;
+    static constexpr int kReselectMs = 500;
+    /// Expires with this, for the delayed reselect.
+    std::shared_ptr<int> alive_ = std::make_shared<int>(0);
 };
 
 // ============================================================================
@@ -188,6 +198,7 @@ AraTrackEditing::AraTrackEditing(juce::AudioPluginFormatManager& formats,
 }
 
 AraTrackEditing::~AraTrackEditing() {
+    cancelPendingUpdate();
     stopTimer();
     ProjectManager::getInstance().removeListener(this);
     ClipManager::getInstance().removeListener(this);
@@ -342,10 +353,13 @@ void AraTrackEditing::sync(Document& document) {
     const std::function<void()> work = [&] {
         if (changed) {
             std::vector<std::string> refused;
-            const auto archive =
-                archiveFile(ProjectManager::getInstance().getMediaDirectory(), document.id);
-            const auto saved =
-                !document.started && archive.existsAsFile() ? readArchive(archive) : std::nullopt;
+            std::optional<ara::AraArchiveIn> saved;
+            if (!document.started) {
+                const auto archive =
+                    archiveFile(ProjectManager::getInstance().getMediaDirectory(), document.id);
+                if (archive.existsAsFile())
+                    saved = readArchive(archive);
+            }
             refused =
                 saved ? document.ara->restore(regions, *saved) : document.ara->syncRegions(regions);
             document.regions = regions;
@@ -386,6 +400,7 @@ void AraTrackEditing::saveArchives(const juce::File& media) {
 
 void AraTrackEditing::forgetProject() {
     // The devices keep their documents until they go themselves (Binding).
+    cancelPendingUpdate();
     documents_.clear();
     stopTimer();
 }
@@ -397,16 +412,24 @@ void AraTrackEditing::report(const juce::String& message) const {
 }
 
 void AraTrackEditing::clipsChanged() {
-    for (auto& [id, document] : documents_)
-        sync(*document);
+    triggerAsyncUpdate();
 }
 
 void AraTrackEditing::clipPropertyChanged(ClipId) {
+    triggerAsyncUpdate();
+}
+
+void AraTrackEditing::handleAsyncUpdate() {
     for (auto& [id, document] : documents_)
         sync(*document);
 }
 
+void AraTrackEditing::flush() {
+    handleUpdateNowIfNeeded();
+}
+
 void AraTrackEditing::projectSaved(const ProjectInfo&) {
+    flush();
     saveArchives(ProjectManager::getInstance().getMediaDirectory());
 }
 

@@ -37,6 +37,11 @@ target_sources(magda_daw PRIVATE
     remote_pad_operations.cpp
     remote_proposals.cpp
     remote_mix_analysis.cpp
+    remote_listening_handlers.cpp
+    ai_listening.cpp
+    remote_ai_handlers.cpp
+    remote_plugin_handlers.cpp
+    ai_audio_analysis.cpp
     remote_speech_to_text.cpp
     remote_mcp_prompts.cpp
     remote_scopes.cpp
@@ -99,6 +104,8 @@ target_sources(magda_daw PRIVATE
     remote_handlers.hpp
     remote_project_commands.hpp
     remote_handler_fields.hpp
+    ai_listening.hpp
+    ai_audio_analysis.hpp
     remote_scopes.hpp
     remote_clients.hpp
     remote_audit.hpp

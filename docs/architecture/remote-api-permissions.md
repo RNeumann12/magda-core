@@ -92,6 +92,16 @@ it is given.
 `history.undo` and `history.redo` require `edit` because they change project
 content, as does `history.applyStep`. `history.list` and `history.edits` are reads. `proposals.propose` needs `edit`, since its steps run under
 the proposer's grant once the user applies them; `proposals.get` is a read.
+The AI DAW fork's observation operations — `ai.overview`, `audio.analyze`,
+`audio.waveform`, `audio.spectrogram`, `audio.transients`, `audio.compare`,
+`audio.pitch`, `audio.tempo`, `audio.key`, `devices.probeParameter`,
+`clips.editingState`, `edit.history`, `audioDevice.get` and `plugins.scanStatus`
+— are plain reads. They may read an absolute audio file path the client names,
+like `clips.loadSample` does. `devices.setParameterText`, the comp and warp
+writes (`clips.setActiveTake`, `clips.setCompSection`, `clips.replaceWarpMarkers`),
+`edit.undo`/`edit.redo` (Ctrl+Z, whoever made the change), `audioDevice.set`,
+`plugins.scan` and `plugins.setSearchPaths` are `edit`. `mix.analyze` is `edit`
+like `engine.renderRange`, because it stops playback and renders the edit offline.
 
 **`hardware-midi` gates `midi.send` and `midi.sendSysEx`** (#2297). The scope
 was declared before any operation required it, because grants are persisted: a

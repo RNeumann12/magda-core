@@ -490,6 +490,25 @@ void ProjectSerializer::readProjectSettings(const ser::ObjectReader& in, Project
     } else if (in.has("timeSignature")) {
         in.fail("timeSignature", "expected a numerator and a denominator");
     }
+    const auto meters = in.get("meterChanges");
+    if (const auto* entries = meters.getArray()) {
+        double previous = 0.0;
+        for (const auto& entry : *entries) {
+            const ProjectMeterChange change{static_cast<double>(entry["startBeat"]),
+                                            static_cast<int>(entry["numerator"]),
+                                            static_cast<int>(entry["denominator"])};
+            if (change.startBeat <= previous || change.startBeat > 1e8 || change.numerator < 1 ||
+                change.numerator > 32 || change.denominator < 1 || change.denominator > 32 ||
+                (change.denominator & (change.denominator - 1)) != 0) {
+                in.fail("meterChanges", "invalid or unordered time signature change");
+                break;
+            }
+            info.meterChanges.push_back(change);
+            previous = change.startBeat;
+        }
+    } else if (in.has("meterChanges")) {
+        in.fail("meterChanges", "expected an array");
+    }
     in.required("projectLength", info.projectLength);
     in.optional("sampleRate", info.sampleRate);
     info.timelineLengthBars = creationSettings.timelineLengthBars;
@@ -497,6 +516,7 @@ void ProjectSerializer::readProjectSettings(const ser::ObjectReader& in, Project
     in.optional("savedWithEngine", info.savedWithEngine);
     in.optional("renderBitDepth", info.renderBitDepth);
     in.optional("bounceBitDepth", info.bounceBitDepth);
+    in.optional("bounceChannels", info.bounceChannels);
     in.optional("keyRoot", info.keyRoot);
     in.optional("keyQuality", info.keyQuality);
 
@@ -577,6 +597,14 @@ void ProjectSerializer::readProjectSettings(const ser::ObjectReader& in, Project
         zoom->required("scrollY", info.scrollY);
     }
     in.optional("activeView", info.activeView);
+    if (const auto selection = in.optionalObject("workspaceSelection")) {
+        auto& saved = info.workspaceSelection.emplace();
+        selection->readArray("tracks", saved.tracks);
+        selection->readArray("clips", saved.clips);
+        selection->optional("primaryTrack", saved.primaryTrack);
+        selection->optional("automationLane", saved.automationLane);
+        selection->optional("automationClip", saved.automationClip);
+    }
 }
 
 void ProjectSerializer::commitStaged(StagedProjectData& data) {
@@ -611,7 +639,40 @@ void ProjectSerializer::commitStaged(StagedProjectData& data) {
                 tm.ensureMixerAnalysisDeviceIdAbove(element.device.id);
             // Notify listeners so audio bridge creates plugins for master devices
             tm.notifyTrackDevicesChanged(MASTER_TRACK_ID);
+            if (data.applyMasterMix) {
+                tm.setTrackVolume(MASTER_TRACK_ID, data.masterTrack->volume);
+                tm.setTrackPan(MASTER_TRACK_ID, data.masterTrack->pan);
+            }
         }
+    }
+
+    auto& selection = SelectionManager::getInstance();
+    if (const auto& saved = data.info.workspaceSelection) {
+        auto& automation = AutomationManager::getInstance();
+        if (const auto* lane = automation.getLane(saved->automationLane)) {
+            if (const auto* clip = automation.getClip(saved->automationClip);
+                clip != nullptr && clip->laneId == lane->id)
+                selection.selectAutomationClip(clip->id, lane->id);
+            else
+                selection.selectAutomationLane(lane->id);
+        } else if (!saved->clips.empty()) {
+            std::unordered_set<ClipId> clips;
+            for (const auto id : saved->clips)
+                if (ClipManager::getInstance().getClip(id) != nullptr)
+                    clips.insert(id);
+            selection.selectClips(clips);
+        } else if (!saved->tracks.empty()) {
+            std::unordered_set<TrackId> tracks;
+            for (const auto id : saved->tracks)
+                if (TrackManager::getInstance().getTrack(id) != nullptr)
+                    tracks.insert(id);
+            if (tracks.size() > 1 && tracks.contains(saved->primaryTrack))
+                selection.selectTrack(saved->primaryTrack);
+            selection.selectTracks(tracks);
+        }
+    } else if (!data.tracks.empty()) {
+        // Projects saved before workspace selection open with their first track selected.
+        selection.selectTrack(data.tracks.front().id);
     }
 }
 
@@ -640,6 +701,17 @@ juce::var ProjectSerializer::serializeProject(const ProjectInfo& info,
     timeSigArray.add(info.timeSignatureNumerator);
     timeSigArray.add(info.timeSignatureDenominator);
     projectObj->setProperty("timeSignature", juce::var(timeSigArray));
+    if (!info.meterChanges.empty()) {
+        juce::Array<juce::var> meters;
+        for (const auto& change : info.meterChanges) {
+            juce::var item(new juce::DynamicObject());
+            item.getDynamicObject()->setProperty("startBeat", change.startBeat);
+            item.getDynamicObject()->setProperty("numerator", change.numerator);
+            item.getDynamicObject()->setProperty("denominator", change.denominator);
+            meters.add(item);
+        }
+        projectObj->setProperty("meterChanges", meters);
+    }
 
     projectObj->setProperty("projectLength", info.projectLength);
     projectObj->setProperty("sampleRate", info.sampleRate);
@@ -665,6 +737,7 @@ juce::var ProjectSerializer::serializeProject(const ProjectInfo& info,
     projectObj->setProperty("savedWithEngine", info.savedWithEngine);
     projectObj->setProperty("renderBitDepth", info.renderBitDepth);
     projectObj->setProperty("bounceBitDepth", info.bounceBitDepth);
+    projectObj->setProperty("bounceChannels", info.bounceChannels);
     projectObj->setProperty("keyRoot", info.keyRoot);
     projectObj->setProperty("keyQuality", info.keyQuality);
 
@@ -730,6 +803,26 @@ juce::var ProjectSerializer::serializeProject(const ProjectInfo& info,
     // Active view mode
     if (info.activeView != 1) {  // Only save if not default (Arrange)
         projectObj->setProperty("activeView", info.activeView);
+    }
+
+    if (const auto& saved = info.workspaceSelection) {
+        juce::var object(new juce::DynamicObject());
+        auto* selection = object.getDynamicObject();
+        juce::Array<juce::var> tracks;
+        for (const auto id : saved->tracks)
+            tracks.add(id);
+        juce::Array<juce::var> clips;
+        for (const auto id : saved->clips)
+            clips.add(id);
+        selection->setProperty("tracks", juce::var(std::move(tracks)));
+        selection->setProperty("clips", juce::var(std::move(clips)));
+        if (saved->primaryTrack != INVALID_TRACK_ID)
+            selection->setProperty("primaryTrack", saved->primaryTrack);
+        if (saved->automationLane != INVALID_AUTOMATION_LANE_ID)
+            selection->setProperty("automationLane", saved->automationLane);
+        if (saved->automationClip != INVALID_AUTOMATION_CLIP_ID)
+            selection->setProperty("automationClip", saved->automationClip);
+        projectObj->setProperty("workspaceSelection", object);
     }
 
     obj->setProperty("project", juce::var(projectObj));
@@ -864,12 +957,6 @@ void ProjectSerializer::commitStagedData(std::vector<TrackInfo>& stagedTracks,
 
         // Update automation ID counters to avoid collisions
         automationManager.refreshIdCountersFromLanes();
-    }
-
-    // Select the first track so the UI has a valid selection after load. Done
-    // after the batch closes so panels exist and reflect the selection.
-    if (!stagedTracks.empty()) {
-        SelectionManager::getInstance().selectTrack(stagedTracks[0].id);
     }
 }
 

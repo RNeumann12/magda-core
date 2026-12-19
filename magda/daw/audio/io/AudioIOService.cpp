@@ -230,6 +230,8 @@ AudioIOControl::Status AudioIOService::status() const {
         status.deviceOpen = device->isOpen();
         status.sampleRate = device->getCurrentSampleRate();
         status.bufferSize = device->getCurrentBufferSizeSamples();
+        status.inputLatencySamples = device->getInputLatencyInSamples();
+        status.outputLatencySamples = device->getOutputLatencyInSamples();
     }
     status.cpuWindow = callbackLoad_.window();
     status.cpuUsage = status.cpuWindow.total();

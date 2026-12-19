@@ -252,6 +252,7 @@ class EngineOfflineRenderTest final : public juce::UnitTest {
         magda::test::runWithCleanJuceState([this] { testDitherOnTheFile(); });
         magda::test::runWithCleanJuceState([this] { testNormaliseAndLeadIn(); });
         magda::test::runWithCleanJuceState([this] { testNormalisedOpusRender(); });
+        magda::test::runWithCleanJuceState([this] { testChannelWidth(); });
         magda::test::runWithCleanJuceState([this] { testBorrowedDeviceStartsClean(); });
         magda::test::runWithCleanJuceState([this] { testDeclaredTail(); });
         magda::test::runWithCleanJuceState([this] { testFreezeRendersUpToTheFader(); });
@@ -442,6 +443,47 @@ class EngineOfflineRenderTest final : public juce::UnitTest {
         expectWithinAbsoluteError(stored.getMagnitude(0, leadIn, kRangeSamples),
                                   juce::Decibels::decibelsToGain(-1.0f), 1.0e-3f,
                                   "The render peaks at -1 dB");
+    }
+
+    void testChannelWidth() {
+        beginTest("A centred track renders mono where asked; a hard-panned one stays stereo");
+
+        const auto signal = sine(0.5f, 441.0);
+        const auto trackId = trackPlaying(writeSource("width", signal));
+
+        const auto renderAs = [&](const juce::String& name, magda::OfflineRenderChannels channels) {
+            const auto file = scratchDirectory().getChildFile(name + ".wav");
+            auto request = requestFor(file, 32, magda::OfflineRenderDither::None);
+            request.channels = channels;
+            const auto result = render(request);
+            expect(result.success, name + " renders: " + result.error);
+            return readBack(file);
+        };
+
+        const auto stereo = renderAs("width_stereo", magda::OfflineRenderChannels::Stereo);
+        expectEquals(stereo.getNumChannels(), 2, "Stereo is two channels");
+
+        const auto narrow = renderAs("width_auto", magda::OfflineRenderChannels::MonoUnlessWide);
+        expectEquals(narrow.getNumChannels(), 1, "A centred source is narrow enough for mono");
+        expectEquals(narrow.getNumSamples(), kRangeSamples, "The mono file is the range");
+        if (narrow.getNumChannels() == 1 && narrow.getNumSamples() == kRangeSamples) {
+            auto worst = 0.0f;
+            for (auto sample = 0; sample < kRangeSamples; ++sample)
+                worst = std::max(worst, std::abs(narrow.getSample(0, sample) - signal(sample)));
+            expect(worst <= 1.0e-4f, "Mono holds the signal: off by " + juce::String(worst));
+        }
+
+        auto* track = magda::TrackManager::getInstance().getTrack(trackId);
+        expect(track != nullptr, "The track exists");
+        if (track == nullptr)
+            return;
+        track->pan = -1.0f;
+
+        const auto wide = renderAs("width_panned", magda::OfflineRenderChannels::MonoUnlessWide);
+        expectEquals(wide.getNumChannels(), 2, "A hard-panned source is too wide for mono");
+
+        const auto forced = renderAs("width_forced", magda::OfflineRenderChannels::Mono);
+        expectEquals(forced.getNumChannels(), 1, "Mono is mono whatever the width");
     }
 
     void testNormalisedOpusRender() {

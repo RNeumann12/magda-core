@@ -6,6 +6,7 @@
 #include <BinaryData.h>
 
 #include "../themes/ActiveTheme.hpp"
+#include "../themes/FontManager.hpp"
 #include "content/MediaExplorerContent.hpp"
 #include "content/inspector/InspectorContainer.hpp"
 
@@ -73,18 +74,46 @@ void TabbedPanel::setupExpandButton() {
                          : BinaryData::iconpanelrightopenboldm_svgSize;
 
     expandButton_ = std::make_unique<magda::SvgButton>("Expand", svgData, svgSize);
+    expandButton_->setWantsKeyboardFocus(true);
     expandButton_->setNormalColor(ActiveTheme::DEVICE_ICON);
     expandButton_->setHoverColor(ActiveTheme::DEVICE_ICON_HOVER);
-    expandButton_->onClick = [this]() {
-        PanelController::getInstance().toggleCollapsed(location_);
-    };
+    expandButton_->onClick = [this]() { requestExpand(); };
     expandButton_->setVisible(false);
     addAndMakeVisible(*expandButton_);
+}
+
+void TabbedPanel::requestExpand() {
+    if (onCompactExpandRequested)
+        onCompactExpandRequested();
+    PanelController::getInstance().setCollapsed(location_, false);
+}
+
+void TabbedPanel::setCompactForWidth(bool compact) {
+    if (compactForWidth_ == compact)
+        return;
+    const bool wasCollapsed = isCollapsed();
+    compactForWidth_ = compact;
+    resized();
+    repaint();
+    if (wasCollapsed && !isCollapsed() && activeContent_)
+        activeContent_->onPanelExpanded();
 }
 
 void TabbedPanel::paint(juce::Graphics& g) {
     paintBackground(g);
     paintBorder(g);
+    if (isCollapsed() && expandButton_ && activeContent_) {
+        const auto text = getContentTypeName(activeContent_->getContentType());
+        const int room = expandButton_->getY() - 12;
+        if (room > 0) {
+            juce::Graphics::ScopedSaveState saved(g);
+            g.addTransform(juce::AffineTransform::rotation(juce::MathConstants<float>::halfPi)
+                               .translated(static_cast<float>(getWidth()), 6.0f));
+            g.setFont(FontManager::getInstance().getUIFont(11.0f));
+            g.setColour(ActiveTheme::getSecondaryTextColour());
+            g.drawText(text, 0, 0, room, getWidth(), juce::Justification::centredRight);
+        }
+    }
 }
 
 void TabbedPanel::paintBackground(juce::Graphics& g) {
@@ -92,7 +121,7 @@ void TabbedPanel::paintBackground(juce::Graphics& g) {
     g.fillAll(bg);
 
     // Subtle gradient on collapsed side panels for depth
-    if (collapsed_ && (location_ == PanelLocation::Left || location_ == PanelLocation::Right)) {
+    if (isCollapsed() && (location_ == PanelLocation::Left || location_ == PanelLocation::Right)) {
         auto bounds = getLocalBounds().toFloat();
         auto brighter = bg.brighter(0.06f);
 
@@ -127,13 +156,18 @@ void TabbedPanel::paintBorder(juce::Graphics& g) {
 }
 
 void TabbedPanel::resized() {
-    if (collapsed_) {
+    if (isCollapsed()) {
         // In collapsed state, show expand button at the footer position (side panels only)
         if (expandButton_) {
             constexpr int btnSize = 20;
             int btnY =
                 getHeight() - PanelTabBar::BAR_HEIGHT + (PanelTabBar::BAR_HEIGHT - btnSize) / 2;
             expandButton_->setBounds(2, btnY, btnSize, btnSize);
+            const auto title = activeContent_ ? getContentTypeName(activeContent_->getContentType())
+                                              : juce::String{};
+            const auto label = title.isEmpty() ? juce::String("Expand panel") : "Show " + title;
+            expandButton_->setTitle(label);
+            expandButton_->setTooltip(label);
             expandButton_->setVisible(true);
             expandButton_->toFront(false);
         }
@@ -191,14 +225,13 @@ void TabbedPanel::activeTabChanged(PanelLocation location, int /*tabIndex*/,
 }
 
 void TabbedPanel::mouseDoubleClick(const juce::MouseEvent& /*event*/) {
-    if (collapsed_ && location_ != PanelLocation::Bottom) {
-        PanelController::getInstance().setCollapsed(location_, false);
-    }
+    if (isCollapsed() && location_ != PanelLocation::Bottom)
+        requestExpand();
 }
 
 void TabbedPanel::panelCollapsedChanged(PanelLocation location, bool collapsed) {
     if (location == location_) {
-        bool wasCollapsed = collapsed_;
+        const bool wasCollapsed = isCollapsed();
         collapsed_ = collapsed;
         tabBar_.setCollapseState(collapsed);
 
@@ -210,7 +243,7 @@ void TabbedPanel::panelCollapsedChanged(PanelLocation location, bool collapsed) 
         repaint();
 
         // Notify active content when panel expands from collapsed state
-        if (wasCollapsed && !collapsed && activeContent_) {
+        if (wasCollapsed && !isCollapsed() && activeContent_) {
             activeContent_->onPanelExpanded();
         }
     }
@@ -267,7 +300,7 @@ void TabbedPanel::switchToContent(PanelContentType type) {
     // Activate new content
     if (activeContent_) {
         activeContent_->onActivated();
-        if (!collapsed_) {
+        if (!isCollapsed()) {
             activeContent_->setBounds(getContentBounds());
             activeContent_->setVisible(true);
         }

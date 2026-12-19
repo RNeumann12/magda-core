@@ -2027,9 +2027,15 @@ MixerView::MixerView(AudioEngine* audioEngine) : audioEngine_(audioEngine) {
     scrollContainer_->bindViewport(*channelViewport, true, false);
     addAndMakeVisible(*scrollContainer_);
 
-    // Create aux container (fixed, between channels and master)
     pinnedContainer = std::make_unique<juce::Component>();
-    addAndMakeVisible(*pinnedContainer);
+    returnsViewport_ = std::make_unique<WheelForwardingViewport>();
+    returnsViewport_->setViewedComponent(pinnedContainer.get(), false);
+    returnsViewport_->setScrollBarsShown(false, false, false, true);
+    addAndMakeVisible(*returnsViewport_);
+    returnsScroll_ = std::make_unique<MainViewScrollContainer>(
+        ZoomScrollBar::InteractionMode::ScrollOnly, ZoomScrollBar::InteractionMode::ScrollOnly);
+    returnsScroll_->bindViewport(*returnsViewport_, true, false);
+    addAndMakeVisible(*returnsScroll_);
 
     // Create master strip (uses shared MasterChannelStrip component)
     masterStrip = std::make_unique<MasterChannelStrip>(MasterChannelStrip::Orientation::Vertical);
@@ -2043,7 +2049,7 @@ MixerView::MixerView(AudioEngine* audioEngine) : audioEngine_(audioEngine) {
     // Channel resize handles are created lazily, one per top-level strip, in
     // layoutChannelResizeHandles().
 
-    // Left-edge toggle rail
+    // Mixer-wide controls above the channel strips.
     toggleRail_ = std::make_unique<MixerToggleRail>();
     toggleRail_->onToggleChanged = [this]() {
         reconcileAnalysisDevices();
@@ -2112,6 +2118,8 @@ MixerView::~MixerView() {
     pinnedStrips.clear();
     masterStrip.reset();
     debugPanel_.reset();
+    returnsScroll_.reset();
+    returnsViewport_.reset();
     pinnedContainer.reset();
     scrollContainer_.reset();
     channelContainer.reset();
@@ -2490,6 +2498,21 @@ void MixerView::paint(juce::Graphics& g) {
     g.setColour(ActiveTheme::getColour(ActiveTheme::SEPARATOR));
     g.fillRect(0, 0, 1, getHeight());
 
+    const auto paintSection = [&](juce::Rectangle<int> content, const juce::String& name) {
+        if (content.isEmpty())
+            return;
+        const auto band = content.withY(content.getY() - 20).withHeight(20);
+        g.setColour(ActiveTheme::getColour(ActiveTheme::PANEL_BACKGROUND));
+        g.fillRect(band);
+        g.setColour(ActiveTheme::getSecondaryTextColour());
+        g.setFont(FontManager::getInstance().getUIFontMedium(11.0f));
+        g.drawText(name, band.reduced(7, 0), juce::Justification::centredLeft);
+    };
+    paintSection(channelViewport->getBounds(), "Tracks");
+    paintSection(returnsViewport_->getBounds(), "Returns");
+    if (masterStrip->isVisible())
+        paintSection(masterStrip->getBounds(), "Output");
+
     // The master's foot, level with the channel strips'.
     if (masterStrip->isVisible()) {
         const auto strip = masterStrip->getBounds().toFloat();
@@ -2624,7 +2647,7 @@ void MixerView::applyChannelWidthDelta(TrackId clickedId, int deltaX,
             if (auto* self = safeThis.getComponent()) {
                 if (self->pendingResizeUpdate_) {
                     self->pendingResizeUpdate_ = false;
-                    self->updateStripWidths();
+                    self->resized();
                 }
             }
         });
@@ -2635,7 +2658,7 @@ void MixerView::finishChannelWidthResize(const juce::ModifierKeys& /*mods*/) {
     isResizeDragging_ = false;
     pendingResizeUpdate_ = false;
     commitChannelWidthResize();
-    updateStripWidths();
+    resized();
 }
 
 void MixerView::resetChannelWidths(TrackId clickedId, const juce::ModifierKeys& mods) {
@@ -2647,7 +2670,7 @@ void MixerView::resetChannelWidths(TrackId clickedId, const juce::ModifierKeys& 
                 std::make_unique<SetTrackMixerChannelWidthCommand>(tid, oldWidth, 0));
     }
     executeMixerLayoutCommands("Reset Mixer Channel Width", std::move(commands));
-    updateStripWidths();
+    resized();
 }
 
 void MixerView::commitChannelWidthResize() {
@@ -2697,13 +2720,17 @@ void MixerView::resized() {
     auto bounds = getLocalBounds();
     scrollContainer_->setBounds(getLocalBounds());
     scrollContainer_->setAutoHideEnabled(Config::getInstance().getMainViewScrollbarsAutoHide());
+    returnsScroll_->setBounds(getLocalBounds());
+    returnsScroll_->setAutoHideEnabled(Config::getInstance().getMainViewScrollbarsAutoHide());
 
-    // Left-edge toggle rail (always visible)
+    // Mixer-wide controls above the channel strips.
     if (toggleRail_) {
-        toggleRail_->setBounds(bounds.removeFromLeft(MixerToggleRail::RAIL_WIDTH));
-        widthPresets_->setBounds(
-            TrackWidthPresetButtons::boundsInRail(toggleRail_->getLocalBounds()));
+        toggleRail_->setBounds(bounds.removeFromTop(MixerToggleRail::HEIGHT));
+        auto controls =
+            toggleRail_->getLocalBounds().removeFromRight(MixerToggleRail::WIDTH_PRESETS_AREA);
+        widthPresets_->setBounds(controls.reduced(3, 5));
     }
+    bounds.removeFromTop(20);
 
     // Master strip on the right (only if visible)
     if (masterStrip->isVisible()) {
@@ -2712,24 +2739,32 @@ void MixerView::resized() {
                                    .withTrimmedBottom(MainViewScrollContainer::SLIM_BAR_HEIGHT));
     }
 
-    // Aux strips between regular channels and master
-    int numPinned = static_cast<int>(pinnedStrips.size());
-    int pinnedWidth = 0;
+    // A long return bank must leave room for the regular channel viewport.
+    int totalReturnWidth = 0;
     for (const auto& strip : pinnedStrips)
-        pinnedWidth += strip->preferredChannelWidth();
-    if (pinnedWidth > 0) {
-        auto pinnedArea = bounds.removeFromRight(pinnedWidth);
-        pinnedContainer->setBounds(pinnedArea);
-        int pinnedX = 0;
-        for (int i = 0; i < numPinned; ++i) {
-            const int stripWidth = pinnedStrips[i]->preferredChannelWidth();
-            pinnedStrips[i]->setBounds(pinnedX, 0, stripWidth, pinnedArea.getHeight());
-            pinnedX += stripWidth;
-        }
+        totalReturnWidth += strip->preferredChannelWidth();
+    const bool hasTracks = !orderedStrips_.empty() || !channelStrips.empty();
+    const int returnBudget = hasTracks ? bounds.getWidth() / 2 : bounds.getWidth();
+    const auto returnsArea = bounds.removeFromRight(juce::jmin(totalReturnWidth, returnBudget));
+    if (hasTracks && returnsArea.getWidth() > 0)
         bounds.removeFromRight(PINNED_SPACER_WIDTH);
-    } else {
-        pinnedContainer->setBounds(0, 0, 0, 0);
+
+    returnsViewport_->setBounds(returnsArea);
+    returnsViewport_->setVisible(!returnsArea.isEmpty());
+    pinnedContainer->setSize(totalReturnWidth, returnsArea.getHeight());
+    int returnX = 0;
+    for (auto& strip : pinnedStrips) {
+        const int width = strip->preferredChannelWidth();
+        strip->setBounds(returnX, 0, width, returnsArea.getHeight());
+        returnX += width;
     }
+    returnsScroll_->setAxisLayout(
+        MainViewScrollContainer::Axis::Horizontal,
+        returnsArea.withTrimmedTop(
+            juce::jmax(0, returnsArea.getHeight() - MainViewScrollContainer::SLIM_BAR_HEIGHT)),
+        !returnsArea.isEmpty() && totalReturnWidth > returnsArea.getWidth());
+    returnsScroll_->syncFromViewport();
+    returnsScroll_->toFront(false);
 
     // 1px left border padding (visible when side panel is collapsed)
     bounds.removeFromLeft(1);
@@ -2771,6 +2806,7 @@ void MixerView::resized() {
     layoutChannelResizeHandles(containerHeight);
     scrollContainer_->syncFromViewport();
     scrollContainer_->toFront(false);
+    repaint();
 }
 
 void MixerView::wireChannelResizeHandle(ChannelResizeHandle& handle) {
@@ -2814,42 +2850,6 @@ void MixerView::layoutChannelResizeHandles(int containerHeight) {
         channelResizeHandles_[i]->setBounds(xPos - handleWidth / 2, 0, handleWidth,
                                             containerHeight);
         channelResizeHandles_[i]->toFront(false);
-    }
-}
-
-void MixerView::updateStripWidths() {
-    int containerHeight = channelContainer->getHeight();
-
-    // Compute total container width with variable-width group strips
-    int containerWidth = 0;
-    for (auto* strip : orderedStrips_) {
-        int stripWidth = orderedStripWidth(*strip);
-        containerWidth += stripWidth;
-    }
-    channelContainer->setSize(containerWidth, containerHeight);
-
-    // Position strips with cumulative x
-    int xPos = 0;
-    for (auto* strip : orderedStrips_) {
-        int stripWidth = orderedStripWidth(*strip);
-        strip->setBounds(xPos, 0, stripWidth, containerHeight);
-        xPos += stripWidth;
-    }
-
-    layoutChannelResizeHandles(containerHeight);
-
-    // Update aux strips
-    int numPinned = static_cast<int>(pinnedStrips.size());
-    int pinnedWidth = 0;
-    for (const auto& strip : pinnedStrips)
-        pinnedWidth += strip->preferredChannelWidth();
-    if (pinnedWidth > 0) {
-        int pinnedX = 0;
-        for (int i = 0; i < numPinned; ++i) {
-            const int stripWidth = pinnedStrips[i]->preferredChannelWidth();
-            pinnedStrips[i]->setBounds(pinnedX, 0, stripWidth, pinnedContainer->getHeight());
-            pinnedX += stripWidth;
-        }
     }
 }
 

@@ -33,7 +33,7 @@ class TransportApiLive : public TransportApi {
         std::function<std::string()> recordingBlocker;
         std::function<bool()> looping;
         std::function<double()> positionBeats;
-        std::function<double()> beatsPerBar;
+        std::function<double(double, int)> beatsAtBarOffset;
     };
     void setEngineState(EngineState state) {
         engineState_ = std::move(state);

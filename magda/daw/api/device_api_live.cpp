@@ -1527,6 +1527,27 @@ bool DeviceApiLive::setDeviceParameterConfig(const ChainNodePath& devicePath,
     if (!PluginParameterConfigStore::save(uniqueId, config))
         return false;
     PluginParameterConfigStore::refreshLiveDevices(uniqueId);
+
+    // Against a live description the selection is known by slot here and nowhere else:
+    // the model mirror cannot map a position back to one, so set it on the device directly.
+    if (device == &described) {
+        auto& tracks = TrackManager::getInstance();
+        if (auto* model = tracks.getDeviceInChainByPath(devicePath)) {
+            const auto toSlots = [this_ =
+                                      &described](const std::optional<std::vector<int>>& positions,
+                                                  std::vector<int>& into) {
+                if (!positions)
+                    return;
+                into.clear();
+                for (const auto position : *positions)
+                    into.push_back(this_->parameters[static_cast<size_t>(position)].paramIndex);
+            };
+            toSlots(update.visibleParameters, model->visibleParameters);
+            toSlots(update.miniMixerParameters, model->miniMixerParameters);
+            toSlots(update.aiAgentParameters, model->aiSoundDesignerParameters);
+            tracks.notifyTrackDevicesChanged(devicePath.trackId);
+        }
+    }
     return true;
 }
 

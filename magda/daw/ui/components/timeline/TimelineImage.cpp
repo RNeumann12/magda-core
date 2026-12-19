@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <vector>
 
 #include "../../interaction/ArrangementHitTester.hpp"
 #include "../../state/TimelineState.hpp"
@@ -15,6 +16,7 @@
 #include "LoopStripRenderer.hpp"
 #include "audio/AraTracks.hpp"
 #include "audio/AudioThumbnailManager.hpp"
+#include "core/ClipFades.hpp"
 #include "core/ClipManager.hpp"
 #include "core/ClipOcclusion.hpp"
 #include "core/TrackManager.hpp"
@@ -92,12 +94,13 @@ TimelineImage drawTimelineImage(const TimelineImageRequest& request, const Timel
     g.fillRect(0, 0, width, kRulerHeight);
     const auto text = ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY);
     const auto separator = ActiveTheme::getColour(ActiveTheme::TRACK_SEPARATOR);
-    const int firstBar = static_cast<int>(std::floor(result.startBeat / beatsPerBar));
-    const int lastBar = static_cast<int>(std::ceil(result.endBeat / beatsPerBar));
+    // Bars from the tempo map, so a meter change moves every bar line after it.
+    const int firstBar = state.barPositionAt(result.startBeat).bar;
+    const int lastBar = state.barPositionAt(result.endBeat).bar + 1;
     const int labelEvery = std::max(1, (lastBar - firstBar + 31) / 32);
     g.setFont(juce::FontOptions(11.0f));
     for (int bar = firstBar; bar <= lastBar; ++bar) {
-        const double beat = bar * beatsPerBar;
+        const double beat = state.barStartBeat(bar);
         if (beat < result.startBeat || beat > result.endBeat)
             continue;
         const auto x = static_cast<int>(xOf(beat));
@@ -185,6 +188,30 @@ TimelineImage drawTimelineImage(const TimelineImageRequest& request, const Timel
             daw::ui::paintClipWaveform(g, clip, clip.id,
                                        area.reduced(0, std::max(1, area.getHeight() / 14)),
                                        clip.placement.lengthBeats, spec);
+
+            // Fades as diagonals from the corners, crossfades included, as the clip plays them.
+            std::vector<const ClipInfo*> lane;
+            for (const auto& other : clips)
+                if (other.trackId == clip.trackId)
+                    lane.push_back(&other);
+            const auto fades = effectiveFadesOf(clip, lane, state.tempo.bpm);
+            const double seconds = state.tempoMap != nullptr
+                                       ? clip.getTimelineLength(*state.tempoMap)
+                                       : clip.getTimelineLength(state.tempo.bpm);
+            if (seconds > 0.0) {
+                const auto box = bounds.toFloat();
+                const auto width = [&](double fade) {
+                    return std::min(static_cast<float>(fade * box.getWidth() / seconds),
+                                    box.getWidth());
+                };
+                g.setColour(juce::Colours::white.withAlpha(0.7f));
+                if (fades.fadeInSeconds > 0.0)
+                    g.drawLine(box.getX(), box.getBottom(), box.getX() + width(fades.fadeInSeconds),
+                               box.getY(), 1.2f);
+                if (fades.fadeOutSeconds > 0.0)
+                    g.drawLine(box.getRight() - width(fades.fadeOutSeconds), box.getY(),
+                               box.getRight(), box.getBottom(), 1.2f);
+            }
         } else if (!clip.midiNotes.empty()) {
             daw::ui::paintClipMidiNotes(
                 g, clip, bounds.withTrimmedTop(header + 3).withTrimmedBottom(3).reduced(1, 0), ink,

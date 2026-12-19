@@ -198,6 +198,17 @@ constexpr ScopePolicy kWriteScopes[] = {
     {"history.redo", Scope::Edit},
     {"history.applyStep", Scope::Edit},
     {"proposals.propose", Scope::Edit},
+    // AI DAW fork tools. mix.analyze stops playback for an offline render, as engine.renderRange.
+    {"mix.analyze", Scope::Edit},
+    {"devices.setParameterText", Scope::Edit},
+    {"clips.replaceWarpMarkers", Scope::Edit},
+    {"clips.setActiveTake", Scope::Edit},
+    {"clips.setCompSection", Scope::Edit},
+    {"edit.undo", Scope::Edit},
+    {"edit.redo", Scope::Edit},
+    {"audioDevice.set", Scope::Edit},
+    {"plugins.scan", Scope::Edit},
+    {"plugins.setSearchPaths", Scope::Edit},
 };
 
 }  // namespace

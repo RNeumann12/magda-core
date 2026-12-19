@@ -305,6 +305,15 @@ BarsAndBeats TempoMap::barsAndBeatsAt(double beat) const {
             section.numerator, section.denominator};
 }
 
+double TempoMap::barStartBeat(int bar) const {
+    const auto after = std::upper_bound(
+        sections_.begin(), sections_.end(), bar,
+        [](int value, const Section& section) { return value < section.signatureStartBar; });
+    const auto& section = after == sections_.begin() ? sections_.front() : *std::prev(after);
+    return section.signatureStartBeat + (static_cast<double>(bar) - section.signatureStartBar) *
+                                            barBeatsOf(section.numerator, section.denominator);
+}
+
 double TempoMap::signatureEndAfter(double beat) const {
     // Already infinity on the section under the last signature change (built
     // that way above), so there is nothing left to guard here: a beat with no

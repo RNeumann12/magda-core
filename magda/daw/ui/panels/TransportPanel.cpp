@@ -17,6 +17,7 @@
 #include "InfoLine.hpp"
 #include "TransportTextWidths.hpp"
 #include "core/StringTable.hpp"
+#include "core/TempoMap.hpp"
 #include "core/TempoUtils.hpp"
 #include "ui/windows/CommandIDs.hpp"
 
@@ -53,7 +54,7 @@ std::unique_ptr<juce::Drawable> overflowIcon(const TransportButton& button) {
 class PunchRangePopup final : public juce::Component {
   public:
     PunchRangePopup(double startBeats, double endBeats, int numerator, int denominator,
-                    int boxWidth, std::function<void(double, double)> onEdit)
+                    const TempoMap* map, int boxWidth, std::function<void(double, double)> onEdit)
         : onEdit_(std::move(onEdit)) {
         const auto colour = ActiveTheme::getColour(ActiveTheme::ACCENT_MODULATION);
         for (auto* label : {&start_, &end_}) {
@@ -64,6 +65,7 @@ class PunchRangePopup final : public juce::Component {
             label->setPacked(true);
             label->setFontSize(transport::kRowTimecodeFontSize);
             label->setTimeSignature(numerator, denominator);
+            label->setTempoMap(map);
             label->setTextColour(colour);
             label->onValueChange = [this]() { onEdit_(start_.getValue(), end_.getValue()); };
             addAndMakeVisible(*label);
@@ -482,7 +484,7 @@ void TransportPanel::resized() {
     }
     layout_ =
         transport::compute(getWidth(), getHeight(),
-                           transport::measureTextWidths(timecodeBarDigits_, timeSignatureNumerator),
+                           transport::measureTextWidths(timecodeBarDigits_, timecodeBeatLimit_),
                            LayoutConfig::getInstance().densityScale, extensionSlots);
     const auto& l = layout_;
 
@@ -954,10 +956,10 @@ void TransportPanel::setupTransportButtons() {
 
 void TransportPanel::showPunchRangePopup() {
     const auto boxWidth =
-        transport::measureTextWidths(timecodeBarDigits_, timeSignatureNumerator).timecodeBox;
+        transport::measureTextWidths(timecodeBarDigits_, timecodeBeatLimit_).timecodeBox;
     auto popup = std::make_unique<PunchRangePopup>(
         juce::jmax(0.0, cachedPunchStart), juce::jmax(0.0, cachedPunchEnd), timeSignatureNumerator,
-        timeSignatureDenominator, boxWidth, [this](double startBeats, double endBeats) {
+        timeSignatureDenominator, tempoMap_, boxWidth, [this](double startBeats, double endBeats) {
             if (onPunchRegionEdit)
                 onPunchRegionEdit(startBeats, endBeats);
         });
@@ -1384,6 +1386,7 @@ void TransportPanel::setPlayheadPosition(double beats, double seconds) {
 void TransportPanel::setEditCursorPosition(double beats) {
     cachedEditCursorBeats = beats;
     editCursorLabel->setValue(beats, juce::dontSendNotification);
+    refitTimecodes();
 }
 
 void TransportPanel::setTimeSelection(double startBeats, double endBeats, bool hasSelection) {
@@ -1454,6 +1457,15 @@ void TransportPanel::setPunchRegion(double startBeats, double endBeats, bool pun
     }
 
     refitTimecodes();
+}
+
+void TransportPanel::setTempoMap(const TempoMap* map) {
+    tempoMap_ = map;
+    for (auto* label :
+         {playheadPositionLabel.get(), editCursorLabel.get(), selectionStartLabel.get(),
+          selectionEndLabel.get(), loopStartLabel.get(), loopEndLabel.get()})
+        label->setTempoMap(map);
+    setTimeSignature(timeSignatureNumerator, timeSignatureDenominator);
 }
 
 void TransportPanel::setTimeSignature(int numerator, int denominator) {
@@ -1562,14 +1574,27 @@ void TransportPanel::setSnapEnabled(bool enabled) {
 }
 
 void TransportPanel::refitTimecodes() {
-    const int digits = transport::timecodeBarDigits(
-        {playheadPositionLabel->getValue(), cachedPunchStart, cachedPunchEnd,
-         selectionStartLabel->getValue(), selectionEndLabel->getValue(), loopStartLabel->getValue(),
-         loopEndLabel->getValue()},
-        timeSignatureNumerator, timeSignatureDenominator);
-    if (digits == timecodeBarDigits_)
+    const auto positions = {playheadPositionLabel->getValue(), editCursorLabel->getValue(),
+                            juce::jmax(0.0, cachedPunchStart), juce::jmax(0.0, cachedPunchEnd),
+                            selectionStartLabel->getValue(),   selectionEndLabel->getValue(),
+                            loopStartLabel->getValue(),        loopEndLabel->getValue()};
+    int digits =
+        transport::timecodeBarDigits(positions, timeSignatureNumerator, timeSignatureDenominator);
+    // With meter changes the bars and the widest beat number come from the tempo map.
+    int beatLimit = timeSignatureNumerator;
+    if (tempoMap_) {
+        for (const double beat : positions) {
+            if (const auto position = tempoMap_->barPositionAt(beat)) {
+                digits = std::max(digits, juce::String(position->bar + 1).length());
+                if (position->beatInBar >= 9.0)
+                    beatLimit = std::max(beatLimit, 10);
+            }
+        }
+    }
+    if (digits == timecodeBarDigits_ && beatLimit == timecodeBeatLimit_)
         return;
     timecodeBarDigits_ = digits;
+    timecodeBeatLimit_ = beatLimit;
     resized();
 }
 

@@ -1,4 +1,10 @@
 !include "MUI2.nsh"
+!include "LogicLib.nsh"
+!include "${__FILEDIR__}\magda-payload.nsh"
+
+!define ProjectClass "MAGDA.Project"
+!define ProductRegistry "Software\MAGDA"
+!define UninstallRegistry "Software\Microsoft\Windows\CurrentVersion\Uninstall\MAGDA"
 
 !ifndef VERSION
   !define VERSION "0.0.0"
@@ -37,6 +43,7 @@ Section "Install"
     ; is not guaranteed to have it, so bootstrap the Microsoft-signed package
     ; before placing MAGDA on disk. $PLUGINSDIR is removed automatically when
     ; setup exits; the shared runtime itself remains serviceable by Windows.
+    InitPluginsDir
     SetOutPath "$PLUGINSDIR"
     File "${__FILEDIR__}\vc_redist.x64.exe"
     DetailPrint "Installing Microsoft Visual C++ Runtime..."
@@ -57,16 +64,14 @@ vc_redist_reboot:
 
 vc_redist_failed:
     MessageBox MB_ICONSTOP|MB_OK \
-        "Microsoft Visual C++ Runtime installation failed (exit code $0). MAGDA was not installed."
+        "Microsoft Visual C++ Runtime installation failed (exit code $0). MAGDA was not installed." /SD IDOK
+    SetErrorLevel 1
     Abort
 
 vc_redist_ok:
-    SetOutPath $INSTDIR
-    ; ${__FILEDIR__} resolves to the directory of this .nsi at compile time, so
-    ; the installer builds correctly regardless of makensis's working directory.
-    File "${__FILEDIR__}\MAGDA.exe"
-    File "${__FILEDIR__}\mgd_doc_icon.ico"
-    File /nonfatal "${__FILEDIR__}\magda_plugin_scanner.exe"
+    ; Factory presets are replaced whole, so a preset a release drops is gone after an upgrade.
+    RMDir /r "$INSTDIR\presets"
+    !insertmacro InstallPayload
 
     ; The MCP bridge (#1858) goes to %ProgramData%\MAGDA\bin, NOT $INSTDIR.
     ; An MCP host is configured with its absolute path and launches it itself,
@@ -80,85 +85,15 @@ vc_redist_ok:
     ; instance through the discovery record under the data dir, not by relative
     ; path. SetShellVarContext is restored straight away so the Start Menu and
     ; Desktop shortcuts below stay per-user as before.
+!ifdef HasMcpBridge
     SetShellVarContext all
     StrCpy $McpBinDir "$APPDATA\MAGDA\bin"
     SetShellVarContext current
 
     SetOutPath "$McpBinDir"
-    File /nonfatal "${__FILEDIR__}\magda-mcp.exe"
+    File "${__FILEDIR__}\magda-mcp.exe"
     SetOutPath $INSTDIR
-
-    ; Upgrading in place over an install that predates the move: the copy left
-    ; in $INSTDIR is never used again, and leaving it invites someone to
-    ; configure a host with the path that has the space in it.
-    Delete "$INSTDIR\magda-mcp.exe"
-
-    ; All runtime DLLs staged next to MAGDA.exe: ONNX Runtime (a load-time app
-    ; dependency) and libxml2 + its transitive deps (DAWproject XSD validation).
-    ; Windows only searches the exe's directory, so these must sit next to
-    ; MAGDA.exe. The release staging step asserts the critical DLLs are present,
-    ; so this fails loudly upstream if one goes missing.
-    File "${__FILEDIR__}\*.dll"
-
-    ; Localization JSON files - StringTable looks for them next to MAGDA.exe
-    SetOutPath "$INSTDIR\lang"
-    File /r "${__FILEDIR__}\lang\*.*"
-    SetOutPath $INSTDIR
-
-    ; Controller profiles + Lua scripts - registry probes
-    ; <exe>/controllers/profiles and LuaScriptStore probes
-    ; <exe>/controllers/scripts. File /r preserves both subdirs.
-    SetOutPath "$INSTDIR\controllers"
-    File /r "${__FILEDIR__}\controllers\*.*"
-    SetOutPath $INSTDIR
-
-    ; Faust standard libraries - FaustResources passes <exe>/faustlibraries to
-    ; libfaust as the -I include path, so import("stdfaust.lib") resolves. Uses
-    ; \* (not \*.*) because the tree carries extensionless files (Makefile etc).
-    SetOutPath "$INSTDIR\faustlibraries"
-    File /r "${__FILEDIR__}\faustlibraries\*"
-    SetOutPath $INSTDIR
-
-    ; Runtime Faust effects - FaustResources scans <exe>/faust_dsp to build the
-    ; loader picker. These are discovered, not embedded, so without this the
-    ; installed build shows an empty starter list.
-    SetOutPath "$INSTDIR\faust_dsp"
-    File /r "${__FILEDIR__}\faust_dsp\*"
-    SetOutPath $INSTDIR
-
-    ; Stock drumkit templates - DrumkitManager reads <exe>/drumkits to seed the
-    ; user's Drumkits folder on first launch.
-    SetOutPath "$INSTDIR\drumkits"
-    File /r "${__FILEDIR__}\drumkits\*"
-    SetOutPath $INSTDIR
-
-    ; Stock agent folders - the AI console loads <exe>/agents beside the user's own.
-    SetOutPath "$INSTDIR\agents"
-    File /r "${__FILEDIR__}\agents\*"
-    SetOutPath $INSTDIR
-
-    ; Factory presets - PresetManager reads <exe>/presets beside the user's own. Cleared first, so
-    ; a preset a release drops is gone after an upgrade.
-    RMDir /r "$INSTDIR\presets"
-    SetOutPath "$INSTDIR\presets"
-    File /r "${__FILEDIR__}\presets\*"
-    SetOutPath $INSTDIR
-
-    ; DAWproject XSD schemas - DawProjectValidator validates import/export
-    ; against <exe>/dawproject/Project.xsd and MetaData.xsd. Without these the
-    ; validator falls back to the baked-in build-tree source path, which does
-    ; not exist on an end-user machine, and every DAWproject import fails.
-    SetOutPath "$INSTDIR\dawproject"
-    File /r "${__FILEDIR__}\dawproject\*"
-    SetOutPath $INSTDIR
-
-    ; Audio-to-MIDI model - TranscriptionService loads
-    ; <exe>/models/basic_pitch.onnx for "Transcribe to MIDI". Without it the
-    ; feature is unavailable on installed machines (dev builds resolve the
-    ; source-tree fallback, which hides the gap).
-    SetOutPath "$INSTDIR\models"
-    File /r "${__FILEDIR__}\models\*"
-    SetOutPath $INSTDIR
+!endif
 
     ; Create uninstaller
     WriteUninstaller "$INSTDIR\Uninstall.exe"
@@ -172,21 +107,29 @@ vc_redist_ok:
     CreateShortcut "$DESKTOP\MAGDA.lnk" "$INSTDIR\MAGDA.exe"
 
     ; Registry for Add/Remove Programs
-    WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\MAGDA" \
+    WriteRegStr HKLM "${UninstallRegistry}" \
         "DisplayName" "MAGDA"
-    WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\MAGDA" \
+    WriteRegStr HKLM "${UninstallRegistry}" \
         "UninstallString" '"$INSTDIR\Uninstall.exe"'
-    WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\MAGDA" \
+    WriteRegStr HKLM "${UninstallRegistry}" \
         "DisplayVersion" "${VERSION}"
-    WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\MAGDA" \
+    WriteRegStr HKLM "${UninstallRegistry}" \
         "Publisher" "Conceptual Machines"
     WriteRegStr HKLM "Software\MAGDA" "Install_Dir" "$INSTDIR"
 
-    ; File association for .mgd files
-    WriteRegStr HKCR ".mgd" "" "MAGDA.Project"
-    WriteRegStr HKCR "MAGDA.Project" "" "MAGDA Project"
-    WriteRegStr HKCR "MAGDA.Project\shell\open\command" "" '"$INSTDIR\MAGDA.exe" "%1"'
-    WriteRegStr HKCR "MAGDA.Project\DefaultIcon" "" "$INSTDIR\mgd_doc_icon.ico"
+    ; Keep a parallel installation's class and its association intact.
+    ReadRegStr $0 HKCR "${ProjectClass}\shell\open\command" ""
+    ${If} $0 == ""
+    ${OrIf} $0 == '"$INSTDIR\MAGDA.exe" "%1"'
+        ReadRegStr $1 HKCR ".mgd" ""
+        ${If} $1 != "${ProjectClass}"
+            WriteRegStr HKLM "${ProductRegistry}" "PreviousMgdAssociation" "$1"
+        ${EndIf}
+        WriteRegStr HKCR ".mgd" "" "${ProjectClass}"
+        WriteRegStr HKCR "${ProjectClass}" "" "MAGDA Project"
+        WriteRegStr HKCR "${ProjectClass}\shell\open\command" "" '"$INSTDIR\MAGDA.exe" "%1"'
+        WriteRegStr HKCR "${ProjectClass}\DefaultIcon" "" "$INSTDIR\mgd_doc_icon.ico"
+    ${EndIf}
 
     ; Notify shell of file association change
     System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, i 0, i 0)'
@@ -194,49 +137,73 @@ SectionEnd
 
 Section "un.MAGDA" SecUnProgram
     SectionIn RO
-    Delete "$INSTDIR\MAGDA.exe"
-    Delete "$INSTDIR\mgd_doc_icon.ico"
-    Delete "$INSTDIR\magda_plugin_scanner.exe"
-    ; Installs predating the move to %ProgramData% put the bridge here.
-    Delete "$INSTDIR\magda-mcp.exe"
-    Delete "$INSTDIR\*.dll"
+    !insertmacro UninstallPayload
     Delete "$INSTDIR\Uninstall.exe"
-    RMDir /r "$INSTDIR\lang"
-    RMDir /r "$INSTDIR\controllers"
-    RMDir /r "$INSTDIR\faustlibraries"
-    RMDir /r "$INSTDIR\faust_dsp"
-    RMDir /r "$INSTDIR\drumkits"
-    RMDir /r "$INSTDIR\agents"
-    RMDir /r "$INSTDIR\presets"
-    RMDir /r "$INSTDIR\dawproject"
-    RMDir /r "$INSTDIR\models"
     RMDir "$INSTDIR"
 
     ; The MCP bridge, out under %ProgramData%. Both RMDirs are non-recursive on
     ; purpose: MAGDA\bin goes only if the bridge was all it held, and MAGDA only
     ; if nothing else has since been written there.
+!ifdef HasMcpBridge
     SetShellVarContext all
     Delete "$APPDATA\MAGDA\bin\magda-mcp.exe"
     RMDir "$APPDATA\MAGDA\bin"
     RMDir "$APPDATA\MAGDA"
     SetShellVarContext current
+!endif
 
-    Delete "$SMPROGRAMS\MAGDA\*.*"
+    Delete "$SMPROGRAMS\MAGDA\MAGDA.lnk"
+    Delete "$SMPROGRAMS\MAGDA\Uninstall MAGDA.lnk"
     RMDir "$SMPROGRAMS\MAGDA"
     Delete "$DESKTOP\MAGDA.lnk"
 
-    DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\MAGDA"
-    DeleteRegKey HKLM "Software\MAGDA"
-
-    ; Remove file association
-    DeleteRegKey HKCR ".mgd"
-    DeleteRegKey HKCR "MAGDA.Project"
+    ReadRegStr $0 HKCR "${ProjectClass}\shell\open\command" ""
+    ${If} $0 == '"$INSTDIR\MAGDA.exe" "%1"'
+        ReadRegStr $1 HKCR ".mgd" ""
+        ${If} $1 == "${ProjectClass}"
+            ReadRegStr $2 HKLM "${ProductRegistry}" "PreviousMgdAssociation"
+            ${If} $2 == ""
+                DeleteRegValue HKCR ".mgd" ""
+                DeleteRegKey /ifempty HKCR ".mgd"
+            ${Else}
+                WriteRegStr HKCR ".mgd" "" "$2"
+            ${EndIf}
+        ${EndIf}
+        DeleteRegValue HKCR "${ProjectClass}\shell\open\command" ""
+        DeleteRegKey /ifempty HKCR "${ProjectClass}\shell\open\command"
+        DeleteRegKey /ifempty HKCR "${ProjectClass}\shell\open"
+        DeleteRegKey /ifempty HKCR "${ProjectClass}\shell"
+        ReadRegStr $1 HKCR "${ProjectClass}\DefaultIcon" ""
+        ${If} $1 == "$INSTDIR\mgd_doc_icon.ico"
+            DeleteRegValue HKCR "${ProjectClass}\DefaultIcon" ""
+            DeleteRegKey /ifempty HKCR "${ProjectClass}\DefaultIcon"
+        ${EndIf}
+        ReadRegStr $1 HKCR "${ProjectClass}" ""
+        ${If} $1 == "MAGDA Project"
+            DeleteRegValue HKCR "${ProjectClass}" ""
+        ${EndIf}
+        DeleteRegKey /ifempty HKCR "${ProjectClass}"
+    ${EndIf}
+    ReadRegStr $0 HKLM "${UninstallRegistry}" "UninstallString"
+    ${If} $0 == '"$INSTDIR\Uninstall.exe"'
+        DeleteRegValue HKLM "${UninstallRegistry}" "UninstallString"
+        DeleteRegValue HKLM "${UninstallRegistry}" "DisplayName"
+        DeleteRegValue HKLM "${UninstallRegistry}" "DisplayVersion"
+        DeleteRegValue HKLM "${UninstallRegistry}" "Publisher"
+        DeleteRegKey /ifempty HKLM "${UninstallRegistry}"
+    ${EndIf}
+    ReadRegStr $0 HKLM "${ProductRegistry}" "Install_Dir"
+    ${If} $0 == "$INSTDIR"
+        DeleteRegValue HKLM "${ProductRegistry}" "Install_Dir"
+        DeleteRegValue HKLM "${ProductRegistry}" "PreviousMgdAssociation"
+        DeleteRegKey /ifempty HKLM "${ProductRegistry}"
+    ${EndIf}
     System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, i 0, i 0)'
 SectionEnd
 
 ; Settings, logs and caches in %APPDATA%\MAGDA. Left behind, a setting that crashes MAGDA
 ; survives a reinstall (#3090). Documents\MAGDA holds the user's own work and stays.
-Section "un.Settings, logs and caches" SecUnData
+Section /o "un.Settings, logs and caches" SecUnData
     SetShellVarContext current
     StrCmp $APPDATA "" +2
     RMDir /r "$APPDATA\MAGDA"

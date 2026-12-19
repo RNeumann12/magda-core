@@ -86,7 +86,7 @@ juce::Array<juce::var> imageContent(juce::var& structured) {
     structured = structured.clone();
     const auto take = [&blocks](const juce::var& image) {
         auto* fields = image.getDynamicObject();
-        if (fields == nullptr || !image["data"].isString())
+        if (fields == nullptr || image["data"].toString().isEmpty())
             return;
         auto block = makeObject();
         setProperty(block, "type", "image");
@@ -1019,6 +1019,7 @@ std::optional<RequestContext> McpEndpoint::requestContext(const Call& call, McpE
     context.maxSessions = options_.maxSessions;
     context.sessionIdleSeconds = options_.sessionIdleSeconds;
     context.scopes = call.scopes;
+    context.cancellation = call.cancellation;
     context.deadline =
         std::chrono::steady_clock::now() + std::chrono::milliseconds(options_.defaultDeadlineMs);
 

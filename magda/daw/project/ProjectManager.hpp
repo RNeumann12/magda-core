@@ -20,6 +20,7 @@
 namespace magda {
 
 struct StagedProjectData;
+struct WaveformImportOptions;
 
 /**
  * @brief Listener interface for project lifecycle events
@@ -110,6 +111,8 @@ class ProjectManager {
         bool allowUnavailableDevices = false;
         std::function<bool()> shouldCancel;
         std::function<LoadInspection(const StagedProjectData&)> inspect;
+        /// How a .tracktionedit is read; null reads it with the defaults and no known plug-ins.
+        std::shared_ptr<const WaveformImportOptions> waveform;
     };
 
     enum class ControlledLoadStatus {
@@ -224,6 +227,9 @@ class ProjectManager {
                              bool recoveredFromAutosave,
                              const std::function<void(const ProjectInfo&)>& onBeforeCommit,
                              bool allowInteractiveRecovery = true);
+    void commitStagedImport(StagedProjectData& staged, const juce::File& mediaDirectory,
+                            const std::function<void(const ProjectInfo&)>& onBeforeCommit,
+                            bool allowInteractiveRecovery);
 
     bool interactiveRecoveryAllowedForCurrentOpen() const {
         return interactiveRecoveryAllowedForCurrentOpen_;

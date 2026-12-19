@@ -4,8 +4,10 @@
 #include <cmath>
 
 #include "../project/ProjectInfo.hpp"
+#include "ai_audio_analysis.hpp"
 #include "magda_api.hpp"
 #include "project_api.hpp"
+#include "remote_bar_position.hpp"
 #include "remote_handlers.hpp"
 #include "view_api.hpp"
 
@@ -21,30 +23,13 @@ void put(juce::var& target, const juce::Identifier& key, const juce::var& value)
     target.getDynamicObject()->setProperty(key, value);
 }
 
-/// PNG when @p jpegQuality is zero, else JPEG; the data is base64 for MCP image content.
-juce::var imageJson(const juce::Image& image, float jpegQuality) {
-    juce::MemoryOutputStream encoded;
-    if (jpegQuality > 0.0f) {
-        juce::JPEGImageFormat jpeg;
-        jpeg.setQuality(jpegQuality);
-        jpeg.writeImageToStream(image, encoded);
-    } else {
-        juce::PNGImageFormat().writeImageToStream(image, encoded);
-    }
-    auto result = object();
-    put(result, "mimeType", jpegQuality > 0.0f ? "image/jpeg" : "image/png");
-    put(result, "width", image.getWidth());
-    put(result, "height", image.getHeight());
-    put(result, "data", juce::Base64::toBase64(encoded.getData(), encoded.getDataSize()));
-    return result;
-}
-
-juce::var position(double beat, double beatsPerBar) {
-    const auto bar = static_cast<int>(std::floor(beat / beatsPerBar));
+/// Bar and beat in it from the tempo map, so meter changes count.
+juce::var position(MagdaApi& api, double beat) {
+    const int bar = barPosition(api, beat).bar;
     auto result = object();
     put(result, "beat", beat);
     put(result, "bar", bar + 1);
-    put(result, "beatInBar", beat - bar * beatsPerBar + 1.0);
+    put(result, "beatInBar", beat - startOfBar(api, bar) + 1.0);
     return result;
 }
 
@@ -71,17 +56,16 @@ HandlerResult timelineImage(MagdaApi& api, const juce::var& input, const Request
     if (!drawn)
         return noUi();
 
-    const double beatsPerBar = api.project().getCurrentProjectInfo().beatsPerBar();
     auto result = object();
-    put(result, "start", position(drawn->startBeat, beatsPerBar));
-    put(result, "end", position(drawn->endBeat, beatsPerBar));
+    put(result, "start", position(api, drawn->startBeat));
+    put(result, "end", position(api, drawn->endBeat));
     put(result, "trackRows", drawn->trackRows);
     put(result, "clipCount", drawn->clipCount);
     juce::Array<juce::var> pending;
     for (const auto id : drawn->clipsWithoutWaveform)
         pending.add(id);
     put(result, "clipsWithoutWaveform", pending);
-    put(result, "image", imageJson(drawn->image, 0.0f));
+    put(result, "image", ai::imagePayload(drawn->image, "timeline", input, 0.0f));
     return HandlerResult::unchanged(result);
 }
 
@@ -98,7 +82,7 @@ HandlerResult uiScreenshot(MagdaApi& api, const juce::var& input, const RequestC
     juce::Array<juce::var> images;
     for (const auto& window : captured->windows) {
         names.add(window.name);
-        images.add(imageJson(window.image, 0.85f));
+        images.add(ai::imagePayload(window.image, "screenshot", input, 0.85f));
     }
     juce::Array<juce::var> missed;
     for (const auto& name : captured->uncapturedWindowNames)

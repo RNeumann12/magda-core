@@ -136,7 +136,7 @@ void MixAnalysisService::runOffline() {
 // ---------------------------------------------------------------------------
 
 void MixAnalysisService::startLiveCapture() {
-    if (busy_ || capturing_)
+    if (busy_ || capturing_ || daw::audio::OfflineMixAnalysis::isRunning())
         return;
 
     auto& tmm = TrackMeasurementManager::getInstance();

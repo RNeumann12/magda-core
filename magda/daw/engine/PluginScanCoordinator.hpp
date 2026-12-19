@@ -11,6 +11,7 @@
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "PluginExclusions.hpp"
@@ -77,13 +78,16 @@ class PluginScanCoordinator : private juce::Timer {
     void startIncrementalScan(juce::AudioPluginFormatManager& formatManager,
                               const std::vector<PluginToScan>& plugins,
                               const ProgressCallback& progressCallback,
-                              const CompletionCallback& completionCallback);
+                              const CompletionCallback& completionCallback, bool serial = false);
 
     void abortScan();
 
     bool isScanning() const {
         return isScanning_;
     }
+
+    // Read on the message thread, alongside the worker result callbacks.
+    std::optional<float> getProgress() const;
 
     const juce::Array<juce::PluginDescription>& getFoundPlugins() const {
         return foundPlugins_;
@@ -102,6 +106,9 @@ class PluginScanCoordinator : private juce::Timer {
     static std::vector<PluginToScan> discoverPluginFiles(
         juce::AudioPluginFormatManager& formatManager, const juce::StringArray& excludedPaths,
         const std::vector<std::string>& customPaths);
+
+    static std::optional<PluginToScan> resolveExcludedPlugin(
+        juce::AudioPluginFormatManager& formatManager, const juce::String& path);
 
     void setPluginTimeoutMs(int timeoutMs) {
         pluginTimeoutMs_ = timeoutMs;

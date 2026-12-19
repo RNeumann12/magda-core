@@ -789,6 +789,9 @@ std::vector<DeviceParameterDto> makeDeviceParameterDtos(const DeviceInfo& device
         // internal devices accept agent writes on every parameter.
         dto.aiAgentEnabled = device.format == PluginFormat::Internal ||
                              contains(device.aiSoundDesignerParameters, dto.index);
+        dto.defaultText = ParameterUtils::formatValue(static_cast<float>(dto.defaultValue), info);
+        dto.group = info.group;
+        dto.tooltip = info.tooltip;
         dtos.push_back(std::move(dto));
     }
     return dtos;

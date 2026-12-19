@@ -5,6 +5,7 @@
 
 #include "JuceTestStateGuard.hpp"
 #include "magda/daw/core/TrackManager.hpp"
+#include "magda/daw/ui/components/automation/AutomationLaneHeader.hpp"
 #include "magda/daw/ui/components/tracks/TrackContentPanel.hpp"
 #include "magda/daw/ui/components/tracks/TrackControlsPolicy.hpp"
 
@@ -46,9 +47,55 @@ class ArrangementRowAlignmentTest final : public juce::UnitTest {
         testChordTrackLeadsTheRows();
         testSeparatorHasAThinRow();
         testWhatEachTypeExposes();
+        testAutomationHeaderGeometry();
     }
 
   private:
+    void testAutomationHeaderGeometry() {
+        beginTest("Automation header controls stay inside an indented lane");
+        for (const bool timelineOnLeft : {false, true}) {
+            const juce::Rectangle<int> lane(timelineOnLeft ? 200 : 32, 90, 244, 64);
+            const auto layout =
+                computeAutomationLaneHeaderLayout(lane, true, false, timelineOnLeft);
+            for (const auto& bounds :
+                 {layout.parameterName, layout.trackName, layout.mode, layout.options,
+                  layout.quickActions, layout.valueScale, layout.resizeHandle}) {
+                expect(!bounds.isEmpty());
+                expect(lane.contains(bounds));
+            }
+            expect(!layout.parameterName.intersects(layout.trackName));
+            expect(!layout.trackName.intersects(layout.mode));
+            expect(!layout.mode.intersects(layout.options));
+            expect(!layout.quickActions.intersects(layout.valueScale));
+            expectEquals(layout.title.getX(), lane.getX());
+            expectEquals(timelineOnLeft ? layout.valueScale.getX() : layout.valueScale.getRight(),
+                         timelineOnLeft ? lane.getX() : lane.getRight());
+            expectEquals(layout.resizeHandle.getBottom(), lane.getBottom());
+        }
+
+        beginTest("Compact lanes keep options and contain their paint and hit bounds");
+        const juce::Rectangle<int> shortLane(50, 90, 90, 40);
+        const auto shortLayout = computeAutomationLaneHeaderLayout(shortLane, true, false, false);
+        expect(shortLayout.quickActions.isEmpty());
+        expect(shortLayout.mode.isEmpty());
+        expect(shortLane.contains(shortLayout.options));
+        expect(!shortLayout.parameterName.intersects(shortLayout.options));
+
+        const juce::Rectangle<int> collapsedLane(0, 20, 200, 24);
+        const auto collapsedLayout =
+            computeAutomationLaneHeaderLayout(collapsedLane, false, true, false);
+        expect(collapsedLayout.title == collapsedLane);
+        expect(collapsedLayout.resizeHandle.isEmpty());
+        expect(collapsedLayout.quickActions.isEmpty());
+        expect(!collapsedLayout.options.isEmpty());
+
+        const auto masterLayout =
+            computeAutomationLaneHeaderLayout({0, 20, 200, 64}, true, true, false);
+        expectEquals(masterLayout.resizeHandle.getY(), 20);
+        expectEquals(masterLayout.title.getY(), masterLayout.resizeHandle.getBottom());
+        expect(!masterLayout.title.intersects(masterLayout.resizeHandle));
+    }
+
     void testAuxIsTheOnlyTypeWithoutARow() {
         beginTest("Aux is the only track type without an arrangement row");
 

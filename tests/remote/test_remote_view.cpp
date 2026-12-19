@@ -140,6 +140,47 @@ TEST_CASE("ui.screenshot returns each captured window as a JPEG", "[remote][view
               .empty());
 }
 
+TEST_CASE("A persisted image is saved to a file and may leave out its inline data",
+          "[remote][view][mcp]") {
+    const ScopedMessageThreadAssertionDisabler relaxation;
+    MockMagdaApi api;
+    installHooks(api);
+    RemoteApiService service(api);
+
+    const auto response =
+        run(service, "ui.screenshot", object({{"persist", true}, {"includeImageData", false}}));
+    REQUIRE(response.ok);
+    const auto& image = response.result["images"][0];
+    CHECK(image["data"].toString().isEmpty());
+    const juce::File saved(image["path"].toString());
+    REQUIRE(saved.existsAsFile());
+    CHECK(saved.hasFileExtension(".jpg"));
+    CHECK(validateJson(response.result,
+                       OperationRegistry::instance().find("ui.screenshot")->outputSchema)
+              .empty());
+    saved.deleteFile();
+
+    const auto inMemory = run(service, "timeline.image", object({}));
+    REQUIRE(inMemory.ok);
+    CHECK(inMemory.result["image"]["path"].toString().isEmpty());
+
+    McpEndpoint endpoint{service, McpEndpoint::Options{}};
+    McpEndpoint::Call call;
+    call.method = "tools/call";
+    call.params =
+        object({{"name", "timeline.image"}, {"arguments", object({{"includeImageData", false}})}});
+    call.clientId = "mcp-test";
+    call.clientName = "mcp-test";
+    call.scopes = allScopes();
+    call.era = McpEra::Legacy;
+    call.protocolVersion = "2025-11-25";
+    call.idempotencyScope = "session-1";
+    McpReply reply;
+    endpoint.handle(call, [&](McpReply answer) { reply = std::move(answer); });
+    REQUIRE_FALSE(reply.failed());
+    CHECK(reply.result["content"].size() == 1);  // no empty image block
+}
+
 TEST_CASE("MCP sends a result's image as image content, and its text without the bytes",
           "[remote][view][mcp]") {
     const ScopedMessageThreadAssertionDisabler relaxation;

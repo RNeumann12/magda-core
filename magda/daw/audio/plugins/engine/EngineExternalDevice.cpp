@@ -12,7 +12,9 @@
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <mutex>
 #include <utility>
+#include <vector>
 
 #include "DeviceControl.hpp"
 #include "core/ParameterUtils.hpp"
@@ -133,7 +135,17 @@ class EngineExternalDevice::EditorWindow final : public juce::DocumentWindow {
         // Window setup before the editor goes in: setResizable and, on Linux, setAlwaysOnTop
         // recreate the native window, taking the plugin's attached child window with it (#3450).
         auto* editor = plugin.createEditorAndMakeActive();
-        setResizable(editor != nullptr && editor->isResizable(), false);
+        const bool resizable = editor != nullptr && editor->isResizable();
+        setResizable(resizable, false);
+        // JUCE also enables title-bar double-click when the maximise button is present.
+        if (resizable) {
+#if JUCE_MAC
+            constexpr bool buttonsOnLeft = true;
+#else
+            constexpr bool buttonsOnLeft = false;
+#endif
+            setTitleBarButtonsRequired(closeButton | maximiseButton, buttonsOnLeft);
+        }
         // Over MAGDA, so clicking back into the app does not bury it.
         if (editorFloatingWindowHook != nullptr)
             editorFloatingWindowHook(*this);
@@ -649,6 +661,15 @@ EngineExternalDevice::~EngineExternalDevice() {
 
     if (prepared_)
         instance_->releaseResources();
+
+    // LANDR Synth X reads freed memory in its own terminate() when deleted (5 of 6 runs in
+    // tests/plugins/crash_repro.py); it is stopped and detached, then kept until exit.
+    if (instance_->getPluginDescription().name == "LANDR Synth X") {
+        static std::mutex mutex;
+        static auto* kept = new std::vector<std::unique_ptr<juce::AudioPluginInstance>>();
+        const std::scoped_lock lock(mutex);
+        kept->push_back(std::move(instance_));
+    }
 }
 
 void EngineExternalDevice::prepare(const magda::engine::RenderContext& context) {

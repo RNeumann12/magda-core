@@ -934,6 +934,9 @@ MediaExplorerContent::MediaExplorerContent() {
     playButton_ =
         std::make_unique<magda::SvgButton>("Play", BinaryData::play_svg, BinaryData::play_svgSize);
     stylePreviewTransportButton(*playButton_);
+    playButton_->setTitle("Play sample preview");
+    playButton_->setTooltip("Play sample preview");
+    playButton_->setWantsKeyboardFocus(true);
     playButton_->onClick = [this]() { playPreview(); };
     playButton_->setEnabled(false);
     addAndMakeVisible(*playButton_);
@@ -941,6 +944,9 @@ MediaExplorerContent::MediaExplorerContent() {
     stopButton_ =
         std::make_unique<magda::SvgButton>("Stop", BinaryData::stop_svg, BinaryData::stop_svgSize);
     stylePreviewTransportButton(*stopButton_);
+    stopButton_->setTitle("Stop sample preview");
+    stopButton_->setTooltip("Stop sample preview");
+    stopButton_->setWantsKeyboardFocus(true);
     stopButton_->onClick = [this]() { stopPreview(); };
     stopButton_->setEnabled(false);
     addAndMakeVisible(*stopButton_);
@@ -1429,14 +1435,10 @@ void MediaExplorerContent::loadFileForPreview(const juce::File& file) {
     transportSource_->setSource(nullptr);
     stretchSource_.reset();
     readerSource_.reset();
-
-    if (!file.existsAsFile()) {
-        return;
-    }
-
     currentPreviewFile_ = file;
+    previewFileBpm_ = 0.0;
 
-    auto* reader = formatManager_.createReaderFor(file);
+    auto* reader = file.existsAsFile() ? formatManager_.createReaderFor(file) : nullptr;
     if (reader != nullptr) {
         // Read the rate off the reader before AudioFormatReaderSource takes ownership.
         const double fileSampleRate = reader->sampleRate;
@@ -1445,7 +1447,6 @@ void MediaExplorerContent::loadFileForPreview(const juce::File& file) {
             std::make_unique<juce::AudioFormatReaderSource>(reader, true);  // owns reader
         stretchSource_ = std::make_unique<magda::PreviewStretchSource>(readerSource_.get(), 2);
 
-        previewFileBpm_ = 0.0;
         if (auto meta = magda::media::getEffectiveMetadataForFile(
                 std::filesystem::path(file.getFullPathName().toStdString()));
             meta && meta->bpm && *meta->bpm > 0.0)
@@ -1464,7 +1465,7 @@ void MediaExplorerContent::loadFileForPreview(const juce::File& file) {
         transportSource_->setSource(stretchSource_.get(), 0, nullptr, fileSampleRate, 2);
 
         playButton_->setEnabled(true);
-        updateFileInfo(file);
+        updateFileInfo(file, reader);
 
         // Update thumbnail
         if (thumbnailComponent_) {
@@ -1472,13 +1473,10 @@ void MediaExplorerContent::loadFileForPreview(const juce::File& file) {
         }
     } else {
         playButton_->setEnabled(false);
-        // A preset has no audio to preview; only an audio file that fails to open is an error.
-        const bool audio =
-            formatManager_.findFormatForFileExtension(file.getFileExtension()) != nullptr;
-        fileInfoLabel_.setText(audio ? "Could not load: " + file.getFullPathName()
-                                     : file.getFileName(),
-                               juce::dontSendNotification);
-        fileInfoLabel_.setTooltip(file.getFullPathName());
+        updateFileInfo(file);
+        // A preset has no audio to preview; only an audio file that fails to open is flagged.
+        if (formatManager_.findFormatForFileExtension(file.getFileExtension()) != nullptr)
+            formatLabel_.setText("Preview unavailable", juce::dontSendNotification);
 
         // Clear thumbnail
         if (thumbnailComponent_) {
@@ -1488,7 +1486,7 @@ void MediaExplorerContent::loadFileForPreview(const juce::File& file) {
 }
 
 void MediaExplorerContent::playPreview() {
-    if (previewLockedForIndexing_) {
+    if (previewLockedForIndexing_ || readerSource_ == nullptr) {
         return;
     }
     if (transportSource_ && !isPlaying_) {
@@ -1507,7 +1505,7 @@ void MediaExplorerContent::stopPreview() {
         transportSource_->stop();
         isPlaying_ = false;
         tempoPoll_.stopTimer();
-        playButton_->setEnabled(currentPreviewFile_.existsAsFile());
+        playButton_->setEnabled(readerSource_ != nullptr);
         stopButton_->setEnabled(false);
         thumbnailComponent_->setPlaying(false);
     }
@@ -1533,7 +1531,7 @@ void MediaExplorerContent::restartPreview() {
     // playPreview() is a no-op while isPlaying_ is true, so stop first.
     // The stop is a no-op if we aren't already playing, which keeps
     // "RIGHT arrow on a loaded-but-paused file" working as "play from 0".
-    if (transportSource_ == nullptr || !currentPreviewFile_.existsAsFile()) {
+    if (transportSource_ == nullptr || readerSource_ == nullptr) {
         return;
     }
     if (isPlaying_) {
@@ -1595,7 +1593,7 @@ void MediaExplorerContent::setPreviewLockedForIndexing(bool locked) {
 
     autoPlayButton_->setEnabled(true);
     volumeSlider_.setEnabled(true);
-    playButton_->setEnabled(currentPreviewFile_.existsAsFile());
+    playButton_->setEnabled(readerSource_ != nullptr);
     stopButton_->setEnabled(false);
     if (!currentPreviewFile_.existsAsFile()) {
         fileInfoLabel_.setText("No file selected", juce::dontSendNotification);
@@ -1603,8 +1601,9 @@ void MediaExplorerContent::setPreviewLockedForIndexing(bool locked) {
     }
 }
 
-void MediaExplorerContent::updateFileInfo(const juce::File& file) {
-    if (!file.existsAsFile()) {
+void MediaExplorerContent::updateFileInfo(const juce::File& file,
+                                          const juce::AudioFormatReader* reader) {
+    if (file == juce::File()) {
         fileInfoLabel_.setText("No file selected", juce::dontSendNotification);
         fileInfoLabel_.setTooltip({});
         formatLabel_.setText("", juce::dontSendNotification);
@@ -1614,7 +1613,6 @@ void MediaExplorerContent::updateFileInfo(const juce::File& file) {
     fileInfoLabel_.setText(file.getFileName(), juce::dontSendNotification);
     fileInfoLabel_.setTooltip(file.getFullPathName());
 
-    std::unique_ptr<juce::AudioFormatReader> reader(formatManager_.createReaderFor(file));
     if (reader == nullptr) {
         formatLabel_.setText(formatFileSize(file.getSize()), juce::dontSendNotification);
         return;
@@ -1849,11 +1847,12 @@ void MediaExplorerContent::resized() {
         controlsRow.removeFromRight(8);
     }
 
-    filterGroupBounds_ = controlsRow.removeFromRight(kSegmentWidth * kFilterSegments);
+    const int segmentWidth = juce::jmin(kSegmentWidth, controlsRow.getWidth() / kFilterSegments);
+    filterGroupBounds_ = controlsRow.removeFromRight(segmentWidth * kFilterSegments);
     auto group = filterGroupBounds_;
     for (auto* btn : {audioFilterButton_.get(), midiFilterButton_.get(),
                       progressionFilterButton_.get(), presetFilterButton_.get()})
-        btn->setBounds(group.removeFromLeft(kSegmentWidth).reduced(6));
+        btn->setBounds(group.removeFromLeft(segmentWidth).reduced(4, 6));
     controlsRow.removeFromRight(8);
     if (controlsRow.getY() == topBar.getY())
         searchBox_.setBounds(controlsRow);
@@ -1865,23 +1864,20 @@ void MediaExplorerContent::resized() {
     desktopButton_.setVisible(false);
     browseButton_.setVisible(false);
 
-    // Name row, waveform, transport. Collapsed keeps only the transport, except while a
-    // media scan reports its progress in the waveform area.
+    // Keep the preview target visible even with the waveform folded.
     const bool showDetails = detailsButton_->getToggleState() || previewLockedForIndexing_;
-    constexpr int kDetailsHeight = 22 + 6 + 56 + 8;
+    constexpr int kDetailsHeight = 6 + 56 + 8;
     constexpr int kTransportHeight = 24;
-    const int previewHeight = 6 + (showDetails ? kDetailsHeight : 0) + kTransportHeight;
+    const int previewHeight = 6 + 22 + (showDetails ? kDetailsHeight : 0) + kTransportHeight;
     previewBounds_ = bounds.removeFromBottom(previewHeight).expanded(8, 0);
     auto preview = previewBounds_.reduced(8, 0);
     preview.removeFromTop(6);
 
-    fileInfoLabel_.setVisible(showDetails);
-    formatLabel_.setVisible(showDetails);
     thumbnailComponent_->setVisible(showDetails);
+    auto nameRow = preview.removeFromTop(22);
+    formatLabel_.setBounds(nameRow.removeFromRight(juce::jmin(220, nameRow.getWidth() / 2)));
+    fileInfoLabel_.setBounds(nameRow);
     if (showDetails) {
-        auto nameRow = preview.removeFromTop(22);
-        formatLabel_.setBounds(nameRow.removeFromRight(juce::jmin(220, nameRow.getWidth() / 2)));
-        fileInfoLabel_.setBounds(nameRow);
         preview.removeFromTop(6);
 
         thumbnailComponent_->setBounds(preview.removeFromTop(56));
@@ -2419,12 +2415,9 @@ void MediaExplorerContent::searchResultSelected(const juce::File& file) {
         if (autoPlayButton_->getToggleState())
             playPreview();
     } else {
-        stopPreview();
-        playButton_->setEnabled(false);
+        loadFileForPreview({});
+        updateFileInfo(file);
     }
-    updateFileInfo(file);
-    if (thumbnailComponent_)
-        thumbnailComponent_->setFile(isAudioFile(file) ? file : juce::File());
 }
 
 void MediaExplorerContent::searchResultClicked(const juce::File& file, const juce::MouseEvent& e) {

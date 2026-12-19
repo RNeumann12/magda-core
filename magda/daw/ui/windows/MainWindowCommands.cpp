@@ -33,6 +33,7 @@
 #include "../views/SessionView.hpp"
 #include "MainWindow.hpp"
 #include "core/LinkModeManager.hpp"
+#include "core/StringTable.hpp"
 #include "core/TempoAutomationCommands.hpp"
 #include "core/ViewModeController.hpp"
 #include "engine/AudioEngine.hpp"
@@ -603,15 +604,15 @@ void MainWindow::MainComponent::getCommandInfo(juce::CommandID commandID,
                                                juce::ModifierKeys::shiftModifier);
             break;
         case showLiveView:
-            result.setInfo("Live View", "Switch to the live view", "View", 0);
+            result.setInfo(tr("footer.tooltip.session"), "Switch to Session", "View", 0);
             result.addDefaultKeypress(juce::KeyPress::F1Key, 0);
             break;
         case showArrangeView:
-            result.setInfo("Arrange View", "Switch to the arrange view", "View", 0);
+            result.setInfo(tr("footer.tooltip.arrangement"), "Switch to Arrangement", "View", 0);
             result.addDefaultKeypress(juce::KeyPress::F2Key, 0);
             break;
         case showMixView:
-            result.setInfo("Mix View", "Switch to the mix view", "View", 0);
+            result.setInfo(tr("footer.tooltip.mix"), "Switch to Mixer", "View", 0);
             result.addDefaultKeypress(juce::KeyPress::F3Key, 0);
             break;
         // H / G, as in Cubase (#2265).

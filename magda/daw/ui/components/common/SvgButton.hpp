@@ -179,7 +179,12 @@ class SvgButton : public juce::Button, private ConfigListener {
      *  Mute / solo preference is Letters, coloured like the glyph, and repaints when it changes. */
     void setLetterGlyph(const juce::String& letter);
 
+    /** Show the button text beside a single SVG when it fits. */
+    void setLabelVisible(bool visible);
+    int getLabelledWidth() const;
+
   private:
+    bool labelVisible_ = false;
     void paintGlyphText(juce::Graphics& g, bool drawOn, bool highlighted, juce::Colour iconColour);
 
     static juce::Colour resolveThemeColour(juce::Colour colour,

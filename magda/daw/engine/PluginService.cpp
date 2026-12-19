@@ -455,7 +455,8 @@ int PluginService::pruneMissingPlugins(juce::KnownPluginList& knownPlugins,
 
 // --- the scan -----------------------------------------------------------------
 
-void PluginService::startScan(std::function<void(float, const juce::String&)> progressCallback) {
+void PluginService::startScan(std::function<void(float, const juce::String&)> progressCallback,
+                              bool resetExclusions) {
     if (!list_ || !formats_ || scanning_)
         return;
 
@@ -471,7 +472,8 @@ void PluginService::startScan(std::function<void(float, const juce::String&)> pr
 
     // "Scan All Plugins" means really all of them, so a plugin that ever failed once is
     // not excluded forever after the underlying problem is gone (#1005).
-    coordinator().clearExclusions();
+    if (resetExclusions)
+        coordinator().clearExclusions();
 
     coordinator().startScan(*formats_, progressCallback,
                             [this](bool success,
@@ -524,9 +526,12 @@ void PluginService::abortScan() {
 
 void PluginService::detectNewPlugins(
     std::function<void(PluginScanPhase, const juce::String&)> statusCallback,
-    std::function<void(bool, int, int, const juce::StringArray&)> completionCallback) {
-    if (!list_ || !formats_)
+    std::function<void(bool, int, int, const juce::StringArray&)> completionCallback,
+    juce::StringArray retryPaths,
+    std::function<void(float, const juce::String&)> progressCallback) {
+    if (!list_ || !formats_ || isScanRunning())
         return;
+    scanning_ = true;
 
     juce::Logger::writeToLog("[AutoDetect] Checking for new plugins...");
     if (statusCallback)
@@ -553,15 +558,25 @@ void PluginService::detectNewPlugins(
     // results scan into the next engine's list (#2756).
     const auto attachment = attachment_;
     discoveryThread_ = std::thread([this, &formats, attachment, knownPaths, excludedPaths,
-                                    customPaths, statusCallback, completionCallback]() {
-        // Expensive recursive directory traversal, off the snapshots above.
-        auto allPlugins =
-            PluginScanCoordinator::discoverPluginFiles(formats, excludedPaths, customPaths);
-
+                                    customPaths, statusCallback, completionCallback,
+                                    progressCallback, retryPaths = std::move(retryPaths)]() {
         std::vector<PluginScanCoordinator::PluginToScan> newPlugins;
-        for (const auto& plugin : allPlugins) {
-            if (!isKnownPluginFile(formats, plugin, knownPaths))
-                newPlugins.push_back(plugin);
+        juce::StringArray missing;
+        if (retryPaths.isEmpty()) {
+            // Expensive recursive directory traversal, off the snapshots above.
+            for (const auto& plugin :
+                 PluginScanCoordinator::discoverPluginFiles(formats, excludedPaths, customPaths)) {
+                if (!isKnownPluginFile(formats, plugin, knownPaths))
+                    newPlugins.push_back(plugin);
+            }
+        } else {
+            // Retry the stored identifiers, even if their folders were removed from search paths.
+            for (const auto& path : retryPaths) {
+                if (auto plugin = PluginScanCoordinator::resolveExcludedPlugin(formats, path))
+                    newPlugins.push_back(std::move(*plugin));
+                else
+                    missing.add(path);
+            }
         }
 
         auto alive = alive_;
@@ -570,17 +585,19 @@ void PluginService::detectNewPlugins(
 
         juce::MessageManager::callAsync([this, alive, attachment,
                                          newPlugins = std::move(newPlugins), statusCallback,
-                                         completionCallback]() mutable {
+                                         completionCallback, progressCallback, missing,
+                                         serial = !retryPaths.isEmpty()]() mutable {
             if (!*alive || attachment != attachment_)
                 return;
 
             if (newPlugins.empty()) {
+                scanning_ = false;
                 juce::Logger::writeToLog("[AutoDetect] Plugins up to date (" +
                                          juce::String(list_->getNumTypes()) + " loaded)");
                 if (statusCallback)
                     statusCallback(PluginScanPhase::UpToDate, {});
                 if (completionCallback)
-                    completionCallback(true, 0, list_->getNumTypes(), {});
+                    completionCallback(missing.isEmpty(), 0, list_->getNumTypes(), missing);
                 return;
             }
 
@@ -592,13 +609,16 @@ void PluginService::detectNewPlugins(
 
             coordinator().startIncrementalScan(
                 *formats_, newPlugins,
-                [statusCallback](float, const juce::String& currentPlugin) {
+                [statusCallback, progressCallback](float progress,
+                                                   const juce::String& currentPlugin) {
                     if (statusCallback)
                         statusCallback(PluginScanPhase::Scanning, currentPlugin);
+                    if (progressCallback)
+                        progressCallback(progress, currentPlugin);
                 },
-                [this, alive, attachment, completionCallback](
-                    bool success, const juce::Array<juce::PluginDescription>& plugins,
-                    const juce::StringArray& failedPlugins) {
+                [this, alive, attachment, completionCallback,
+                 missing](bool success, const juce::Array<juce::PluginDescription>& plugins,
+                          const juce::StringArray& failedPlugins) {
                     if (!*alive || attachment != attachment_)
                         return;
 
@@ -615,10 +635,14 @@ void PluginService::detectNewPlugins(
                     juce::Logger::writeToLog(msg);
                     saveList();
                     scanning_ = false;
-                    if (completionCallback)
-                        completionCallback(success, plugins.size(), list_->getNumTypes(),
-                                           failedPlugins);
-                });
+                    if (completionCallback) {
+                        auto failures = failedPlugins;
+                        failures.addArray(missing);
+                        completionCallback(success && missing.isEmpty(), plugins.size(),
+                                           list_->getNumTypes(), failures);
+                    }
+                },
+                serial);
         });
     });
 }
@@ -629,6 +653,10 @@ bool PluginService::isScanRunning() const {
 
 std::vector<ExcludedPlugin> PluginService::excludedPlugins() const {
     return coordinator().getExcludedPlugins();
+}
+
+std::optional<float> PluginService::scanProgress() const {
+    return coordinator_ ? coordinator_->getProgress() : std::nullopt;
 }
 
 void PluginService::setExcludedPlugins(const std::vector<ExcludedPlugin>& excluded) {

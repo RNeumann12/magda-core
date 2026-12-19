@@ -9,6 +9,7 @@
 #include "core/Config.hpp"
 #include "core/DrumGridPads.hpp"
 #include "core/PluginCapabilities.hpp"
+#include "core/PluginHostingMode.hpp"
 #include "core/PluginParameterConfigStore.hpp"
 #include "plugin_manager/ExternalPluginLookup.hpp"
 #include "plugin_manager/ExternalPluginState.hpp"
@@ -240,6 +241,17 @@ ExternalDeviceResult adaptExternalPluginInstance(
     resolvedDevice.audioOutputChannels = instance->getTotalNumOutputChannels();
     resolvedDevice.sidechainPort = describeSidechainPort(*instance);
 
+    // EngineExternalDevice feeds the key immediately after the main bus.
+    // Inspect the restored layout, not the scan's total channel count: a
+    // surround main input isn't a sidechain. The host offers one key.
+    resolvedDevice.sidechainPort = {};
+    if (const auto* aux = instance->getBus(true, 1); aux != nullptr && aux->isEnabled()) {
+        const auto width = aux->getNumberOfChannels();
+        if (width == 1 || width == 2)
+            resolvedDevice.sidechainPort = {.kind = magda::SidechainPort::Kind::Audio,
+                                            .channels = width};
+    }
+
     // A hosted instrument with more than one stereo pair is multi-out: its pairs
     // come from its output buses, and the device opens one port per extra pair.
     if (resolvedDevice.isInstrument && resolvedDevice.audioOutputChannels > 2 &&
@@ -343,6 +355,11 @@ bool isRegisteredDevice(const juce::String& pluginId) {
 ExternalPluginResolution resolveEngineExternalPlugin(const magda::DeviceInfo& device,
                                                      const ExternalPluginServices& services) {
     ExternalPluginResolution resolved{.planDevice = device};
+
+    if (externalPluginsDisabled()) {
+        resolved.failure = "external plugin \"" + device.name + "\" held in plug-in recovery mode";
+        return resolved;
+    }
 
     if (services.formats == nullptr || services.knownPlugins == nullptr) {
         // Named per device, so a project's worth of these stays attributable.

@@ -1,0 +1,30 @@
+diff --git a/extras/Build/juceaide/CMakeLists.txt b/extras/Build/juceaide/CMakeLists.txt
+--- a/extras/Build/juceaide/CMakeLists.txt
++++ b/extras/Build/juceaide/CMakeLists.txt
+@@ -44,6 +44,7 @@ if(JUCE_BUILD_HELPER_TOOLS)
+ 
+     target_compile_definitions(juceaide PRIVATE
+         JUCE_DISABLE_JUCE_VERSION_PRINTING=1
++        JUCE_MAGDA_BUILD_HELPER_SOFTWARE_IMAGES=1
+         JUCE_USE_CURL=0
+         # This is a temporary workaround to allow builds to complete on Xcode 15.
+         # Add -Wl,-ld_classic to the OTHER_LDFLAGS build setting if you need to
+diff --git a/modules/juce_graphics/native/juce_Direct2DImage_windows.cpp b/modules/juce_graphics/native/juce_Direct2DImage_windows.cpp
+--- a/modules/juce_graphics/native/juce_Direct2DImage_windows.cpp
++++ b/modules/juce_graphics/native/juce_Direct2DImage_windows.cpp
+@@ -1050,6 +1050,7 @@ extern bool juce_isRunningInWine();
+ //==============================================================================
+ ImagePixelData::Ptr NativeImageType::create (Image::PixelFormat format, int width, int height, bool clearImage) const
+ {
++   #if ! defined (JUCE_MAGDA_BUILD_HELPER_SOFTWARE_IMAGES)
+     if (! juce_isRunningInWine())
+     {
+         SharedResourcePointer<DirectX> directX;
+@@ -1062,6 +1063,7 @@ ImagePixelData::Ptr NativeImageType::create (Image::PixelFormat format, int width,
+         if (directX->adapters.getFactory() != nullptr)
+             return new Direct2DPixelData (format, width, height, clearImage);
+     }
++   #endif
+ 
+     return new SoftwarePixelData { format, width, height, clearImage };
+ }

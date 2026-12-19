@@ -247,7 +247,7 @@ class MediaExplorerContent : public PanelContent,
     static constexpr int kFilterSegments = 4;
     juce::Rectangle<int> filterGroupBounds_;
     juce::Rectangle<int> previewBounds_;
-    void updateFileInfo(const juce::File& file);
+    void updateFileInfo(const juce::File& file, const juce::AudioFormatReader* reader = nullptr);
     void navigateToDirectory(const juce::File& directory);
     void updateMediaFilter();
     juce::String getMediaFilterPattern() const;
