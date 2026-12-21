@@ -152,13 +152,17 @@ class MessageThreadRenderSession {
         if (!session_)
             return;
         // The render session stopped playback; it resumes unless the project changed meanwhile.
-        if (!runOnMessageThreadBlocking([this] {
+        if (runOnMessageThreadBlocking([this] {
                 session_.reset();
                 if (resumePlayback_ && engine_.hasActiveEdit() &&
                     ProjectManager::getInstance().getProjectGeneration() == projectGeneration_)
                     engine_.play();
             }))
-            session_.reset();
+            return;
+        // Plugins are torn down on the message thread only; at shutdown it is left (#3741).
+        auto* session = session_.release();
+        if (!juce::MessageManager::callAsync([session] { delete session; }))
+            juce::Logger::writeToLog("[MessageThreadRenderSession] offline session left open");
     }
 
   private:
@@ -184,6 +188,14 @@ bool renderPass(MessageThreadRenderSession& session, OfflineRenderRequest reques
     return task->run([&cancel]() { return cancel.load(); }, onProgress).success;
 }
 
+/// A track to render, as the model had it when the analysis started.
+struct TrackToAnalyse {
+    TrackId id = INVALID_TRACK_ID;
+    juce::String name;
+    std::string role;
+    std::vector<std::string> chain;
+};
+
 // Background driver: owns itself, deletes on completion. Setup runs in the ctor
 // (message thread); the render passes + measurement run in run() (background).
 class AnalysisJob : public juce::Thread {
@@ -199,6 +211,7 @@ class AnalysisJob : public juce::Thread {
           onComplete_(std::move(onComplete)),
           onMeasured_(std::move(onMeasured)),
           cancel_(std::move(cancel)) {
+        readModel();
         startThread();
     }
 
@@ -208,6 +221,34 @@ class AnalysisJob : public juce::Thread {
     }
 
   private:
+    /// What the worker needs from the model, read here on the message thread (#3741).
+    void readModel() {
+        range_ = {{0.0}, {engine_.getEditLengthBeats().value}};
+        if (request_.beats) {
+            range_ = *request_.beats;
+        } else if (request_.range == OfflineMixAnalysis::RangeMode::LoopRange) {
+            const auto loop = engine_.getLoopRegionBeats();
+            if (loop.isValid())
+                range_ = loop;
+        }
+
+        if (request_.depth != OfflineMixAnalysis::Depth::Deep)
+            return;
+        auto& tracks = TrackManager::getInstance();
+        std::vector<TrackId> ids;
+        if (request_.trackSet.empty()) {
+            for (const auto& track : tracks.getTracks())
+                if (traitsOf(track.type).isRendered)
+                    ids.push_back(track.id);
+        } else {
+            ids = request_.trackSet;
+        }
+        for (const auto id : ids)
+            if (const auto* track = tracks.getTrack(id))
+                tracks_.push_back(
+                    {id, track->name, tracks.getMixRole(id), tracks.getChainSummary(id)});
+    }
+
     void run() override {
         auto result = doWork();
 
@@ -235,52 +276,11 @@ class AnalysisJob : public juce::Thread {
 
         const double sampleRate = request_.sampleRate;
 
-        // The model is the message thread's: the range and the tracks are read there, once.
-        struct Track {
-            TrackId id;
-            juce::String name;
-            std::string role;
-            std::vector<std::string> chain;
-        };
-        const bool deep = request_.depth == OfflineMixAnalysis::Depth::Deep;
-        BeatRange musicalRange;
-        std::vector<Track> tracks;
-        if (!runOnMessageThreadBlocking([&] {
-                musicalRange = {{0.0}, {engine_.getEditLengthBeats().value}};
-                if (request_.beats) {
-                    musicalRange = *request_.beats;
-                } else if (request_.range == OfflineMixAnalysis::RangeMode::LoopRange) {
-                    const auto loop = engine_.getLoopRegionBeats();
-                    if (loop.isValid())
-                        musicalRange = loop;
-                }
-                if (!deep)
-                    return;
-                auto& manager = TrackManager::getInstance();
-                const auto capture = [&](const TrackInfo& track) {
-                    tracks.push_back({track.id, track.name, manager.getMixRole(track.id),
-                                      manager.getChainSummary(track.id)});
-                };
-                if (request_.trackSet.empty()) {
-                    for (const auto& track : manager.getTracks())
-                        if (traitsOf(track.type).isRendered)
-                            capture(track);
-                } else {
-                    for (const auto id : request_.trackSet)
-                        if (const auto* track = manager.getTrack(id))
-                            capture(*track);
-                }
-            })) {
-            err.hasError = true;
-            err.error = "Could not read the mix analysis range.";
-            return err;
-        }
-
         OfflineRenderRequest base;
         base.bitDepth = 24;
         base.sampleRate = sampleRate;
         base.usePlugins = true;
-        base.range = musicalRange;
+        base.range = range_;
         base.tailSeconds = 2.0;
 
         MessageThreadRenderSession renderSession(engine_);
@@ -295,7 +295,10 @@ class AnalysisJob : public juce::Thread {
         juce::AudioFormatManager fm;
         fm.registerBasicFormats();
 
-        const int totalPasses = 1 + static_cast<int>(tracks.size());
+        const bool deep = request_.depth == OfflineMixAnalysis::Depth::Deep;
+
+        // One master pass plus one per track, so the progress estimate is known up front.
+        const int totalPasses = deep ? 1 + static_cast<int>(tracks_.size()) : 1;
         auto remainingSamples = kMixSampleBudget;
         const auto tooLarge = "The audio exceeds the analysis memory limit. Use a shorter range or "
                               "fewer tracks.";
@@ -366,12 +369,12 @@ class AnalysisJob : public juce::Thread {
             // pointers stable as the vector grows.
             std::vector<std::unique_ptr<juce::AudioBuffer<float>>> stemBufs;
             std::vector<MixAnalysisInput::Source> sources;
-            std::vector<const Track*> measuredTracks;  // aligned with sources for post-build tags
-            stemBufs.reserve(tracks.size());
-            sources.reserve(tracks.size());
-            measuredTracks.reserve(tracks.size());
+            std::vector<const TrackToAnalyse*> sourceTracks;  // aligned with sources
+            stemBufs.reserve(tracks_.size());
+            sources.reserve(tracks_.size());
+            sourceTracks.reserve(tracks_.size());
 
-            const int total = static_cast<int>(tracks.size());
+            const int total = static_cast<int>(tracks_.size());
             int skipped = 0;
             for (int i = 0; i < total; ++i) {
                 if (cancel_->load()) {
@@ -379,18 +382,19 @@ class AnalysisJob : public juce::Thread {
                     err.error = "Cancelled.";
                     return err;
                 }
-                const auto& track = tracks[static_cast<size_t>(i)];
+                const auto* track = &tracks_[static_cast<size_t>(i)];
+                const auto trackId = track->id;
                 passesDone = 1 + i;  // master pass + tracks finished so far
 
                 // Name the current pass so the user sees track-by-track progress.
                 // Reset lastPct so the new label posts immediately (not throttled).
-                phaseLabel = "Rendering: " + track.name + "  (" + juce::String(i + 1) + "/" +
+                phaseLabel = "Rendering: " + track->name + "  (" + juce::String(i + 1) + "/" +
                              juce::String(total) + ")";
                 lastPct = -1.0;
 
                 auto stemFile = tempDir.getNonexistentChildFile("magda_mix_stem", ".wav");
                 // Stems are pre-master (useMasterPlugins=false) so each is comparable.
-                if (!renderPass(renderSession, base, stemFile, track.id, false, *cancel_,
+                if (!renderPass(renderSession, base, stemFile, trackId, false, *cancel_,
                                 reportProgress)) {
                     stemFile.deleteFile();
                     ++skipped;
@@ -412,11 +416,11 @@ class AnalysisJob : public juce::Thread {
                 }
 
                 MixAnalysisInput::Source src;
-                src.name = track.name;
+                src.name = track->name;
                 src.audio = buf.get();
                 stemBufs.push_back(std::move(buf));
                 sources.push_back(std::move(src));
-                measuredTracks.push_back(&track);
+                sourceTracks.push_back(track);
             }
 
             if (sources.empty()) {
@@ -430,8 +434,8 @@ class AnalysisJob : public juce::Thread {
             opts.numSegments = request_.numSegments;
             measurements = MixAnalysisInput::build(masterSr, sources, &masterBuf, {}, opts);
 
-            // build() preserves source order, so measurements.tracks[i] is measuredTracks[i].
-            for (auto&& [measured, track] : std::views::zip(measurements.tracks, measuredTracks)) {
+            // build() preserves source order, so measurements.tracks[i] is sourceTracks[i].
+            for (auto&& [measured, track] : std::views::zip(measurements.tracks, sourceTracks)) {
                 measured.trackId = track->id;
                 measured.role = track->role;
                 measured.chain = track->chain;
@@ -485,6 +489,8 @@ class AnalysisJob : public juce::Thread {
     OfflineMixAnalysis::CompletionFn onComplete_;
     OfflineMixAnalysis::MeasuredFn onMeasured_;
     OfflineMixAnalysis::CancelToken cancel_;
+    BeatRange range_;
+    std::vector<TrackToAnalyse> tracks_;
     double fraction_ = 0.0;  ///< background thread only
 };
 

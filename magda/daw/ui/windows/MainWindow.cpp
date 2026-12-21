@@ -17,6 +17,7 @@
 #include "../../engine/AudioEngine.hpp"
 #include "../../profiling/PerformanceProfiler.hpp"
 #include "../components/common/ResizeSeam.hpp"
+#include "../components/timeline/ClipImage.hpp"
 #include "../components/timeline/TimelineImage.hpp"
 #include "../debug/DebugDialog.hpp"
 #include "../debug/DebugSettings.hpp"
@@ -1332,6 +1333,10 @@ void MainWindow::MainComponent::setupAudioEngineCallbacks(AudioEngine* engine) {
                     return std::nullopt;
                 return captureWindows(*window, allWindows, maxWidth);
             });
+        live->setClipImageHook([this](const ClipImageRequest& request) {
+            return std::optional(
+                drawClipImage(request, mainView->getTimelineController().getState()));
+        });
         live->setProjectMarkersAccess(
             [this] {
                 std::vector<ProjectTimelineMarker> markers;

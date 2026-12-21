@@ -5,10 +5,8 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
-#include <cmath>
-#include <optional>
-
 #include "JuceTestStateGuard.hpp"
+#include "MeterChangeMap.hpp"
 #include "magda/daw/core/ClipManager.hpp"
 #include "magda/daw/core/TrackManager.hpp"
 #include "magda/daw/ui/components/timeline/TimelineImage.hpp"
@@ -16,33 +14,6 @@
 #include "magda/daw/ui/themes/ActiveTheme.hpp"
 
 namespace magda {
-
-namespace {
-
-/// A 4/4 bar, then three-beat bars: bars start at beats 0, 4, 7, 10, ...
-class MeterChangeMap final : public TempoMap {
-  public:
-    double beatToTime(double beat) const override {
-        return beat * 0.5;
-    }
-    double timeToBeat(double seconds) const override {
-        return seconds * 2.0;
-    }
-    double bpmAt(double) const override {
-        return 120.0;
-    }
-    std::optional<BarPosition> barPositionAt(double beat) const override {
-        if (beat < 4.0)
-            return BarPosition{0, beat, 1.0};
-        const int bar = 1 + static_cast<int>(std::floor((beat - 4.0) / 3.0));
-        return BarPosition{bar, beat - *barStartBeat(bar), 1.0};
-    }
-    std::optional<double> barStartBeat(int bar) const override {
-        return bar <= 0 ? 0.0 : 4.0 + 3.0 * (bar - 1);
-    }
-};
-
-}  // namespace
 
 class TimelineImageTests final : public juce::UnitTest {
   public:
@@ -112,7 +83,7 @@ class TimelineImageTests final : public juce::UnitTest {
                deriveClipTint(juce::Colours::blue));
 
         beginTest("Bar lines follow the tempo map's meter changes");
-        const MeterChangeMap meters;
+        const test::MeterChangeMap meters;
         state.tempoMap = &meters;
         state.loop = {};
         request.startBeat = 0.0;

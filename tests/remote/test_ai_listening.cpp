@@ -35,7 +35,7 @@ TEST_CASE("Pitch tracking names notes and measures their tuning", "[ai][listenin
     addTone(audio, 0.1, 0.8, 220.0 * std::pow(2.0, 20.0 / 1200.0), 0.3);  // A3, 20 cents sharp
     addTone(audio, 1.1, 0.8, 82.41, 0.3);                                 // E2 in tune (bass range)
     addTone(audio, 2.1, 0.8, 329.63 * std::pow(2.0, -30.0 / 1200.0), 0.3);  // E4, 30 cents flat
-    const auto frames = trackPitch(audio, kRate, 40.0, 1000.0, 440.0);
+    const auto frames = trackPitch(audio, kRate, 40.0, 1000.0);
     const auto notes = segmentNotes(frames, 440.0, 0.08);
     REQUIRE(notes.size() == 3);
     CHECK(noteName(notes[0].midi) == "A3");

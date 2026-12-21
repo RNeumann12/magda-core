@@ -324,7 +324,7 @@ HandlerResult audioPitch(MagdaApi& api, const juce::var& input, const RequestCon
     return runListening(
         api, input, context, "audio.pitch",
         [=](const std::vector<float>& mono, double rate) {
-            const auto frames = listening::trackPitch(mono, rate, minHz, maxHz, reference);
+            const auto frames = listening::trackPitch(mono, rate, minHz, maxHz);
             const auto notes = listening::segmentNotes(frames, reference, 0.08);
             auto out = object();
             juce::Array<juce::var> list;

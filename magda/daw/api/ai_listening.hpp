@@ -8,34 +8,16 @@
 #include <utility>
 #include <vector>
 
+#include "../audio/analysis/PitchTracker.hpp"
+
 namespace magda::remote::listening {
 
-/// One analysis frame of a monophonic pitch track; hz is 0 where nothing is pitched.
-struct PitchFrame {
-    double seconds = 0.0;
-    double hz = 0.0;
-    double clarity = 0.0;  ///< 1 - YIN's normalised difference at the chosen period
-};
-
-/// A held note found in a pitch track, with how far it sits from equal temperament.
-struct PitchNote {
-    double start = 0.0;
-    double end = 0.0;
-    int midi = 0;
-    double hz = 0.0;
-    double cents = 0.0;        ///< median offset from the nearest note, - flat / + sharp
-    double centsSpread = 0.0;  ///< standard deviation inside the note (vibrato, drift)
-    double clarity = 0.0;
-};
-
-/// YIN over a mono signal, resampled internally; minHz/maxHz bound the search.
-std::vector<PitchFrame> trackPitch(const std::vector<float>& mono, double rate, double minHz,
-                                   double maxHz, double referenceHz);
-
-std::vector<PitchNote> segmentNotes(const std::vector<PitchFrame>& frames, double referenceHz,
-                                    double minNoteSeconds);
-
-std::string noteName(int midi);
+// The pitch tracker clips.analyzePitch uses.
+using audio::noteName;
+using audio::PitchFrame;
+using audio::PitchNote;
+using audio::segmentNotes;
+using audio::trackPitch;
 
 struct TempoEstimate {
     double bpm = 0.0;

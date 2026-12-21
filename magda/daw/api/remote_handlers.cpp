@@ -1014,6 +1014,14 @@ HandlerResult engineRenderRange(MagdaApi& api, const juce::var& input,
                            currentRevision);
                 return;
             }
+            // Checked before the destination is replaced, so a conflict keeps the old file (#3743).
+            if (!jobs->isStable(jobId)) {
+                jobs->fail(
+                    jobId,
+                    {ErrorCode::Conflict, "project changed while the render was running", {}},
+                    currentRevision);
+                return;
+            }
             if (!temporary->overwriteTargetFileWithTemporary()) {
                 jobs->fail(jobId, {ErrorCode::InternalError, "render could not be finalised", {}},
                            currentRevision);
@@ -4711,7 +4719,8 @@ HandlerResult automationSetPoints(MagdaApi& api, const juce::var& input, const R
         point.curveType = *curve;
         points.push_back(point);
     }
-    std::ranges::sort(points, {}, &AutomationPoint::beatPosition);
+    // Stable: points at one beat keep the order they were sent in (#3744).
+    std::ranges::stable_sort(points, {}, &AutomationPoint::beatPosition);
 
     const auto samePoint = [](const AutomationPoint& current, const AutomationPoint& requested) {
         return current.beatPosition == requested.beatPosition && current.value == requested.value &&
