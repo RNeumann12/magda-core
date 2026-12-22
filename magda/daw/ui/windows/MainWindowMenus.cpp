@@ -171,6 +171,32 @@ void savedAs(bool saved) {
     MenuManager::getInstance().menuItemsChanged();
 }
 
+/// Saves to the path a Save As dialog returned, asking first if that replaces another project.
+void saveToChosenFile(const juce::File& chosen) {
+    if (chosen == juce::File())
+        return;  // User cancelled
+
+    auto& projectManager = ProjectManager::getInstance();
+    auto save = [chosen, generation = projectManager.getProjectGeneration()] {
+        auto& projects = ProjectManager::getInstance();
+        if (projects.getProjectGeneration() == generation)
+            projects.saveProjectInBackground(ProjectManager::withProjectExtension(chosen), savedAs);
+    };
+    const auto replaced = projectManager.projectReplacedUnasked(chosen);
+    if (replaced == juce::File()) {
+        save();
+        return;
+    }
+    juce::AlertWindow::showOkCancelBox(
+        juce::AlertWindow::QuestionIcon, tr("dialogs.save_project_as"),
+        tr("dialogs.replace_project") + "\n" + replaced.getFullPathName(),
+        tr("export.alert.replace_button"), tr("dialogs.cancel"), nullptr,
+        juce::ModalCallbackFunction::create([save](int result) {
+            if (result != 0)
+                save();
+        }));
+}
+
 }  // namespace
 
 bool MainWindow::isCurrentProjectGeneration(std::uint64_t generation) const {
@@ -721,18 +747,9 @@ void MainWindow::setupMenuCallbacks() {
                          juce::FileBrowserComponent::warnAboutOverwriting;
 
             fileChooser_->launchAsync(flags, [this](const juce::FileChooser& chooser) {
-                auto file = chooser.getResult();
+                const auto chosen = chooser.getResult();
                 fileChooser_.reset();
-
-                if (!file.getFullPathName().isNotEmpty())
-                    return;  // User cancelled
-
-                // Ensure .mgd extension
-                if (!file.hasFileExtension(".mgd")) {
-                    file = file.withFileExtension(".mgd");
-                }
-
-                ProjectManager::getInstance().saveProjectInBackground(file, savedAs);
+                saveToChosenFile(chosen);
             });
             return;
         }
@@ -770,18 +787,9 @@ void MainWindow::setupMenuCallbacks() {
                      juce::FileBrowserComponent::warnAboutOverwriting;
 
         fileChooser_->launchAsync(flags, [this](const juce::FileChooser& chooser) {
-            auto file = chooser.getResult();
+            const auto chosen = chooser.getResult();
             fileChooser_.reset();
-
-            if (!file.getFullPathName().isNotEmpty())
-                return;  // User cancelled
-
-            // Ensure .mgd extension
-            if (!file.hasFileExtension(".mgd")) {
-                file = file.withFileExtension(".mgd");
-            }
-
-            ProjectManager::getInstance().saveProjectInBackground(file, savedAs);
+            saveToChosenFile(chosen);
         });
     };
 

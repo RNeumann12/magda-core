@@ -193,6 +193,13 @@ class ProjectManager {
     /** Resolve the on-disk .mgd written by Save As, including its wrapper folder. */
     static juce::File saveTargetFor(const juce::File& file);
 
+    /// @p chosen, as a file dialog returned it, with the project extension.
+    static juce::File withProjectExtension(const juce::File& chosen);
+
+    /** The existing project that saving to @p chosen replaces without the file dialog having
+     *  asked: the dialog checks the typed path, not saveTargetFor's. No file when there is none. */
+    juce::File projectReplacedUnasked(const juce::File& chosen) const;
+
     /** @brief Saves the project and freezes it as the next version (#3131).
      *  The first commit converts the project to its store. A never-saved project fails. */
     bool commitVersion(const juce::String& message);

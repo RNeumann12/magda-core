@@ -280,6 +280,7 @@
     "new_project": "New Project",
     "save_project": "Save Project",
     "save_project_as": "Save Project As",
+    "replace_project": "This project already exists. Replace it?",
     "close_project": "Close Project",
     "export_audio": "Export Audio",
     "about": "About {0}",

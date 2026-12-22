@@ -487,6 +487,58 @@ struct ScopedTestDataDir {
     }
 };
 
+TEST_CASE("A save names the existing project it would replace without the dialog asking",
+          "[project][save][3775]") {
+    ProjectTestFixture fixture;
+    auto& projects = ProjectManager::getInstance();
+    REQUIRE(projects.newProject(ProjectManager::UnsavedChangesPolicy::Discard));
+
+    const auto typed = fixture.createTempProjectFile(".mgd");
+    const auto saved = ProjectTestFixture::wrappedPath(typed);
+    CHECK(projects.projectReplacedUnasked(typed) == juce::File());
+    REQUIRE(projects.saveProjectAs(typed));
+    REQUIRE(projects.newProject(ProjectManager::UnsavedChangesPolicy::Discard));
+
+    // From the folder above, whatever extension was typed, or none.
+    CHECK(projects.projectReplacedUnasked(typed) == saved);
+    CHECK(projects.projectReplacedUnasked(typed.withFileExtension(".wav")) == saved);
+    CHECK(projects.projectReplacedUnasked(typed.withFileExtension("")) == saved);
+    // Inside its folder the dialog asks for the project's own name, but not for another extension.
+    CHECK(projects.projectReplacedUnasked(saved) == juce::File());
+    CHECK(projects.projectReplacedUnasked(saved.withFileExtension(".wav")) == saved);
+    // A new name replaces nothing.
+    CHECK(projects.projectReplacedUnasked(typed.getSiblingFile("another-" + typed.getFileName())) ==
+          juce::File());
+}
+
+TEST_CASE("Saving a v0 project does not offer to replace the original it never overwrites",
+          "[project][save][3775]") {
+    ProjectTestFixture fixture;
+    auto& projects = ProjectManager::getInstance();
+    REQUIRE(projects.newProject(ProjectManager::UnsavedChangesPolicy::Discard));
+
+    const auto otherTyped = fixture.createTempProjectFile(".mgd");
+    REQUIRE(projects.saveProjectAs(otherTyped));
+
+    const auto typed = otherTyped.getSiblingFile("v0-" + otherTyped.getFileName());
+    const auto original = ProjectTestFixture::wrappedPath(typed);
+    fixture.tempDirs.push_back(original.getParentDirectory());
+    REQUIRE(original.getParentDirectory().createDirectory());
+    auto info = projects.getCurrentProjectInfo();
+    info.version = "0.9.0";
+    REQUIRE(ProjectSerializer::writeProject(original,
+                                            ProjectSerializer::serializeProject(info, original)));
+    REQUIRE(projects.loadProject(original));
+    REQUIRE(projects.requiresV1ProjectCopy());
+
+    CHECK(projects.projectReplacedUnasked(typed) == juce::File());
+    CHECK_FALSE(projects.saveProjectAs(typed));
+    CHECK(projects.projectReplacedUnasked(otherTyped) ==
+          ProjectTestFixture::wrappedPath(otherTyped));
+
+    REQUIRE(projects.newProject(ProjectManager::UnsavedChangesPolicy::Discard));
+}
+
 TEST_CASE("Never-saved projects autosave and recover with their temp media",
           "[project][autosave][1771]") {
     ScopedTestDataDir dataDir("magda-untitled-autosave-test");

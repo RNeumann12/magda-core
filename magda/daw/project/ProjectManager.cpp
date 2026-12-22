@@ -785,6 +785,20 @@ juce::File ProjectManager::saveTargetFor(const juce::File& file) {
     return parent.getChildFile(projectName).getChildFile(file.getFileName());
 }
 
+juce::File ProjectManager::withProjectExtension(const juce::File& chosen) {
+    return chosen.hasFileExtension(".mgd") ? chosen : chosen.withFileExtension(".mgd");
+}
+
+juce::File ProjectManager::projectReplacedUnasked(const juce::File& chosen) const {
+    const auto target = saveTargetFor(withProjectExtension(chosen));
+    if (target == chosen || !target.existsAsFile())
+        return {};
+    // prepareSave refuses to write over a v0 original.
+    if (requiresV1ProjectCopy() && !project_version::isSeparateProject(currentFile_, target))
+        return {};
+    return target;
+}
+
 bool ProjectManager::loadProject(const juce::File& file,
                                  const std::function<void(const ProjectInfo&)>& onBeforeCommit,
                                  bool allowInteractiveRecovery) {
@@ -2208,10 +2222,17 @@ bool ProjectManager::showUnsavedChangesDialog() {
                 lastError_.clear();
                 return false;
             }
-            auto file = chooser.getResult();
-            if (!file.getFileExtension().equalsIgnoreCase(".mgd"))
-                file = file.withFileExtension("mgd");
-            if (!saveProjectAs(file)) {
+            const auto chosen = chooser.getResult();
+            const auto replaced = projectReplacedUnasked(chosen);
+            if (replaced != juce::File() &&
+                !juce::AlertWindow::showOkCancelBox(
+                    juce::AlertWindow::QuestionIcon, "Save Project As",
+                    "This project already exists. Replace it?\n" + replaced.getFullPathName(),
+                    "Replace", "Cancel")) {
+                lastError_.clear();
+                return false;
+            }
+            if (!saveProjectAs(withProjectExtension(chosen))) {
                 juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::WarningIcon,
                                                        "Save Failed",
                                                        "Could not save project: " + lastError_);
