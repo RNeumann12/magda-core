@@ -38,6 +38,7 @@
 #include "magda/daw/media_db/MediaDbContext.hpp"
 #include "magda/daw/media_db/MediaDbMetadata.hpp"
 #include "magda/daw/project/ProjectManager.hpp"
+#include "magda/daw/project/ProjectVersionMigration.hpp"
 #include "magda/daw/project/serialization/ProjectSerializer.hpp"
 
 using namespace magda;
@@ -513,6 +514,10 @@ TEST_CASE("A save names the existing project it would replace without the dialog
 
 TEST_CASE("Saving a v0 project does not offer to replace the original it never overwrites",
           "[project][save][3775]") {
+    // An untagged build is versioned by its commit hash, which has no major version to compare.
+    if (!project_version::needsV1Copy("0.9.0", MAGDA_VERSION))
+        SKIP("this build does not know that it is v1");
+
     ProjectTestFixture fixture;
     auto& projects = ProjectManager::getInstance();
     REQUIRE(projects.newProject(ProjectManager::UnsavedChangesPolicy::Discard));
