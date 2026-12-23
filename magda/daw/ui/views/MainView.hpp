@@ -347,6 +347,8 @@ class MainView : public juce::Component,
     void dispatchArrangementGesture(const ResolvedGesture& gesture);
     // Apply a new vertical track-height zoom multiplier and resync the panels.
     void applyVerticalZoom(double newVerticalZoom);
+    /// Set the zoom on the track panels and in the timeline state, which the project saves.
+    void storeVerticalZoom(double newVerticalZoom);
     void syncHorizontalScrolling();
     void syncTrackHeights();
     void setupTrackSynchronization();

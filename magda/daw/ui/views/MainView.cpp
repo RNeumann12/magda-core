@@ -356,16 +356,9 @@ void MainView::setupComponents() {
                 // which would call updateVerticalZoomScrollBar and fight the user's drag
                 isUpdatingFromVerticalZoomScrollBar = true;
 
-                // Calculate vertical zoom: bigger range = higher zoom (taller tracks)
-                // rangeHeight 0->1 maps to zoom 0.5->3.0
-                double newVerticalZoom = juce::jlimit(0.5, 3.0, 0.5 + rangeHeight * 2.5);
-                verticalZoom = newVerticalZoom;
-                ProjectManager::getInstance().getMutableProjectInfo().verticalZoom = verticalZoom;
-
-                // Update track heights FIRST so getTotalTracksHeight reflects the
-                // new zoom. Then compute scroll position from the scaled total.
-                trackContentPanel->setVerticalZoom(verticalZoom);
-                trackHeadersPanel->setVerticalZoom(verticalZoom);
+                // rangeHeight 0->1 maps to zoom 0.5->3.0. Set before the scroll position,
+                // which comes from the scaled total height.
+                storeVerticalZoom(0.5 + rangeHeight * 2.5);
 
                 // getTotalTracksHeight already incorporates verticalZoom per track.
                 // Both viewed components must still cover the viewport when the
@@ -692,12 +685,16 @@ void MainView::dispatchArrangementGesture(const ResolvedGesture& gesture) {
     }
 }
 
-void MainView::applyVerticalZoom(double newVerticalZoom) {
-    verticalZoom = juce::jlimit(0.5, 3.0, newVerticalZoom);
-    ProjectManager::getInstance().getMutableProjectInfo().verticalZoom = verticalZoom;
-
+void MainView::storeVerticalZoom(double newVerticalZoom) {
+    verticalZoom =
+        juce::jlimit(ZoomState::kMinVerticalZoom, ZoomState::kMaxVerticalZoom, newVerticalZoom);
     trackContentPanel->setVerticalZoom(verticalZoom);
     trackHeadersPanel->setVerticalZoom(verticalZoom);
+    timelineController->dispatch(SetVerticalZoomEvent{verticalZoom});
+}
+
+void MainView::applyVerticalZoom(double newVerticalZoom) {
+    storeVerticalZoom(newVerticalZoom);
 
     // Re-apply the viewport-height floor as well as the matching content size.
     // Vertical zoom can make the rows shorter than the viewport, but the empty
@@ -763,6 +760,10 @@ void MainView::timelineStateChanged(const TimelineState& state, ChangeFlags chan
         timeline->setTimelineLengthBeats(state.timelineLengthBeats);
         trackContentPanel->setTimelineLengthBeats(state.timelineLengthBeats);
     }
+
+    // From a project load; a zoom made in this view is already applied.
+    if (hasFlag(changes, ChangeFlags::VerticalZoom) && state.zoom.verticalZoom != verticalZoom)
+        applyVerticalZoom(state.zoom.verticalZoom);
 
     // Zoom/scroll changes
     if (hasFlag(changes, ChangeFlags::Zoom) || hasFlag(changes, ChangeFlags::Scroll)) {
@@ -1499,6 +1500,8 @@ void MainView::applyInitialZoomForProject(const ProjectInfo& info) {
     if (!timeline || !timelineController)
         return;
 
+    timelineController->dispatch(SetVerticalZoomEvent{info.verticalZoom});
+
     const int availableWidth = timeline->getWidth() - LayoutConfig::TIMELINE_LEFT_PADDING;
     if (availableWidth <= 0)
         return;
@@ -2217,10 +2220,7 @@ void MainView::zoomToSelection() {
 }
 
 void MainView::setAllTrackHeights(int height) {
-    verticalZoom = 1.0;
-    ProjectManager::getInstance().getMutableProjectInfo().verticalZoom = verticalZoom;
-    trackHeadersPanel->setVerticalZoom(verticalZoom);
-    trackContentPanel->setVerticalZoom(verticalZoom);
+    storeVerticalZoom(1.0);
 
     int numTracks = trackHeadersPanel->getNumTracks();
     for (int i = 0; i < numTracks; ++i) {

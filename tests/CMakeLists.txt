@@ -697,6 +697,8 @@ set(TEST_SOURCES
     list(APPEND TEST_SOURCES engine/test_take_across_swap.cpp)
     # A take of another track's output (#3632).
     list(APPEND TEST_SOURCES engine/test_take_from_track.cpp)
+    # A take of the MIDI another track hands one (#3797).
+    list(APPEND TEST_SOURCES engine/test_midi_take_from_track.cpp)
     list(APPEND TEST_SOURCES engine/test_clip_snapshot.cpp)
     list(APPEND TEST_SOURCES engine/test_clip_source_map.cpp)
     list(APPEND TEST_SOURCES engine/test_clip_tempo_engine_sequences.cpp)
@@ -1161,6 +1163,7 @@ target_sources(magda_juce_tests PRIVATE
     # test is duplicated per target because each uses its own framework.
     TestConfigRedirect.cpp
     project/test_config_path_redirect_juce.cpp
+    project/test_view_zoom_persistence_juce.cpp
     # Boolean param cells follow value-only refreshes (#2072 follow-up).
     # ParamSlotComponent builds into magda_daw_app, so the test target needs it
     # and the param helpers it calls into compiled in directly.
