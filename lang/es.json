@@ -195,7 +195,6 @@
     "new_project": "Nuevo proyecto",
     "save_project": "Guardar proyecto",
     "save_project_as": "Guardar proyecto como",
-    "replace_project": "Este proyecto ya existe. ¿Reemplazarlo?",
     "close_project": "Cerrar proyecto",
     "export_audio": "Exportar audio",
     "about": "Acerca de {0}",

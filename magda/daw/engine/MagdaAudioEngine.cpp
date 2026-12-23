@@ -23,9 +23,11 @@
 #include "../core/TempoUtils.hpp"
 #include "../core/TrackManager.hpp"
 #include "../core/UndoManager.hpp"  // complete type for the unique_ptr this forwards
+#include "../core/UserAlert.hpp"
 #include "../core/controllers/MidiLearnCoordinator.hpp"
 #include "../music/GrooveLibrary.hpp"
 #include "AppServices.hpp"
+#include "OfflineRenderRefusal.hpp"
 #include "PluginService.hpp"
 #include "RenderProgressWindow.hpp"
 #include "host/EngineHost.hpp"
@@ -698,6 +700,11 @@ void MagdaAudioEngine::setTrackFrozen(TrackId trackId, bool frozen) {
 
     if (!frozen) {
         tracks.setTrackFrozen(trackId, false);
+        return;
+    }
+
+    if (const auto why = offlineRenderRefusal(*this); why.isNotEmpty()) {
+        notifyUserAlert(why);
         return;
     }
 

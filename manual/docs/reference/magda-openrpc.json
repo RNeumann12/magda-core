@@ -2601,7 +2601,7 @@
     },
     {
       "name": "analysis.measure",
-      "summary": "Render a range of the mix offline and measure it: per track and for the master, loudness (LUFS, LRA), peaks, dynamics, stereo image, tonal balance and 1/3-octave bands; masking between tracks; a loudness timeline in beats; optional reference files. Stops playback while it renders; runs as a job",
+      "summary": "Render a range of the mix offline and measure it: per track and for the master, loudness (LUFS, LRA), peaks, dynamics, stereo image, tonal balance and 1/3-octave bands; masking between tracks; a loudness timeline in beats; optional reference files. Pauses playback while it renders and is refused while recording; runs as a job",
       "paramStructure": "by-name",
       "params": [
         {
@@ -7552,6 +7552,9 @@
                         "exclusiveMinimum": 0
                       },
                       "keyswitch": {
+                        "type": "boolean"
+                      },
+                      "muted": {
                         "type": "boolean"
                       },
                       "pitchExpression": {
@@ -18648,6 +18651,9 @@
                         "keyswitch": {
                           "type": "boolean"
                         },
+                        "muted": {
+                          "type": "boolean"
+                        },
                         "pitchExpression": {
                           "type": "array",
                           "maxItems": 4096,
@@ -19276,6 +19282,9 @@
                         "exclusiveMinimum": 0
                       },
                       "keyswitch": {
+                        "type": "boolean"
+                      },
+                      "muted": {
                         "type": "boolean"
                       },
                       "pitchExpression": {
@@ -20198,6 +20207,9 @@
                       "keyswitch": {
                         "type": "boolean"
                       },
+                      "muted": {
+                        "type": "boolean"
+                      },
                       "pitchExpression": {
                         "type": "array",
                         "maxItems": 4096,
@@ -20696,6 +20708,9 @@
                   "keyswitch": {
                     "type": "boolean"
                   },
+                  "muted": {
+                    "type": "boolean"
+                  },
                   "pitchExpression": {
                     "type": "array",
                     "maxItems": 4096,
@@ -21007,6 +21022,9 @@
                       "exclusiveMinimum": 0
                     },
                     "keyswitch": {
+                      "type": "boolean"
+                    },
+                    "muted": {
                       "type": "boolean"
                     },
                     "pitchExpression": {
@@ -21389,6 +21407,9 @@
                         "exclusiveMinimum": 0
                       },
                       "keyswitch": {
+                        "type": "boolean"
+                      },
+                      "muted": {
                         "type": "boolean"
                       },
                       "pitchExpression": {
@@ -21891,6 +21912,9 @@
                     "keyswitch": {
                       "type": "boolean"
                     },
+                    "muted": {
+                      "type": "boolean"
+                    },
                     "pitchExpression": {
                       "type": "array",
                       "maxItems": 4096,
@@ -22297,6 +22321,9 @@
                         "exclusiveMinimum": 0
                       },
                       "keyswitch": {
+                        "type": "boolean"
+                      },
+                      "muted": {
                         "type": "boolean"
                       },
                       "pitchExpression": {
@@ -22794,6 +22821,9 @@
                     "keyswitch": {
                       "type": "boolean"
                     },
+                    "muted": {
+                      "type": "boolean"
+                    },
                     "pitchExpression": {
                       "type": "array",
                       "maxItems": 4096,
@@ -23173,6 +23203,9 @@
                         "exclusiveMinimum": 0
                       },
                       "keyswitch": {
+                        "type": "boolean"
+                      },
+                      "muted": {
                         "type": "boolean"
                       },
                       "pitchExpression": {
@@ -23816,6 +23849,9 @@
                         "exclusiveMinimum": 0
                       },
                       "keyswitch": {
+                        "type": "boolean"
+                      },
+                      "muted": {
                         "type": "boolean"
                       },
                       "pitchExpression": {
@@ -24574,6 +24610,9 @@
                       "keyswitch": {
                         "type": "boolean"
                       },
+                      "muted": {
+                        "type": "boolean"
+                      },
                       "pitchExpression": {
                         "type": "array",
                         "maxItems": 4096,
@@ -25223,6 +25262,9 @@
                       "keyswitch": {
                         "type": "boolean"
                       },
+                      "muted": {
+                        "type": "boolean"
+                      },
                       "pitchExpression": {
                         "type": "array",
                         "maxItems": 4096,
@@ -25867,6 +25909,9 @@
                         "keyswitch": {
                           "type": "boolean"
                         },
+                        "muted": {
+                          "type": "boolean"
+                        },
                         "pitchExpression": {
                           "type": "array",
                           "maxItems": 4096,
@@ -26503,6 +26548,9 @@
                             "exclusiveMinimum": 0
                           },
                           "keyswitch": {
+                            "type": "boolean"
+                          },
+                          "muted": {
                             "type": "boolean"
                           },
                           "pitchExpression": {
@@ -28494,6 +28542,9 @@
                       "keyswitch": {
                         "type": "boolean"
                       },
+                      "muted": {
+                        "type": "boolean"
+                      },
                       "pitchExpression": {
                         "type": "array",
                         "maxItems": 4096,
@@ -29144,6 +29195,9 @@
                         "exclusiveMinimum": 0
                       },
                       "keyswitch": {
+                        "type": "boolean"
+                      },
+                      "muted": {
                         "type": "boolean"
                       },
                       "pitchExpression": {
@@ -29926,6 +29980,9 @@
                       "keyswitch": {
                         "type": "boolean"
                       },
+                      "muted": {
+                        "type": "boolean"
+                      },
                       "pitchExpression": {
                         "type": "array",
                         "maxItems": 4096,
@@ -30582,6 +30639,9 @@
                         "keyswitch": {
                           "type": "boolean"
                         },
+                        "muted": {
+                          "type": "boolean"
+                        },
                         "pitchExpression": {
                           "type": "array",
                           "maxItems": 4096,
@@ -31219,6 +31279,9 @@
                         "exclusiveMinimum": 0
                       },
                       "keyswitch": {
+                        "type": "boolean"
+                      },
+                      "muted": {
                         "type": "boolean"
                       },
                       "pitchExpression": {
@@ -31885,6 +31948,9 @@
                       "keyswitch": {
                         "type": "boolean"
                       },
+                      "muted": {
+                        "type": "boolean"
+                      },
                       "pitchExpression": {
                         "type": "array",
                         "maxItems": 4096,
@@ -32534,6 +32600,9 @@
                         "exclusiveMinimum": 0
                       },
                       "keyswitch": {
+                        "type": "boolean"
+                      },
+                      "muted": {
                         "type": "boolean"
                       },
                       "pitchExpression": {
@@ -65477,6 +65546,9 @@
                         "exclusiveMinimum": 0
                       },
                       "keyswitch": {
+                        "type": "boolean"
+                      },
+                      "muted": {
                         "type": "boolean"
                       },
                       "pitchExpression": {

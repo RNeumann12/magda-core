@@ -20,6 +20,7 @@
 #include "../core/AutomationManager.hpp"
 #include "../core/ClipManager.hpp"
 #include "../core/Config.hpp"
+#include "../core/StringTable.hpp"
 #include "../core/TempoUtils.hpp"
 #include "../core/TrackManager.hpp"
 #include "../core/UndoManager.hpp"
@@ -785,13 +786,10 @@ juce::File ProjectManager::saveTargetFor(const juce::File& file) {
     return parent.getChildFile(projectName).getChildFile(file.getFileName());
 }
 
-juce::File ProjectManager::withProjectExtension(const juce::File& chosen) {
-    return chosen.hasFileExtension(".mgd") ? chosen : chosen.withFileExtension(".mgd");
-}
-
-juce::File ProjectManager::projectReplacedUnasked(const juce::File& chosen) const {
-    const auto target = saveTargetFor(withProjectExtension(chosen));
-    if (target == chosen || !target.existsAsFile())
+juce::File ProjectManager::projectReplacedUnasked(const juce::File& file,
+                                                  const juce::File& confirmed) const {
+    const auto target = saveTargetFor(file);
+    if (target == confirmed || target == currentFile_ || !target.existsAsFile())
         return {};
     // prepareSave refuses to write over a v0 original.
     if (requiresV1ProjectCopy() && !project_version::isSeparateProject(currentFile_, target))
@@ -2222,17 +2220,19 @@ bool ProjectManager::showUnsavedChangesDialog() {
                 lastError_.clear();
                 return false;
             }
-            const auto chosen = chooser.getResult();
-            const auto replaced = projectReplacedUnasked(chosen);
-            if (replaced != juce::File() &&
+            auto file = chooser.getResult();
+            if (!file.getFileExtension().equalsIgnoreCase(".mgd"))
+                file = file.withFileExtension("mgd");
+            const auto replaced = projectReplacedUnasked(file, chooser.getResult());
+            if (replaced != juce::File{} &&
                 !juce::AlertWindow::showOkCancelBox(
-                    juce::AlertWindow::QuestionIcon, "Save Project As",
-                    "This project already exists. Replace it?\n" + replaced.getFullPathName(),
-                    "Replace", "Cancel")) {
+                    juce::AlertWindow::WarningIcon, tr("dialogs.overwrite_project.title"),
+                    tr("dialogs.overwrite_project.body").replace("{0}", replaced.getFullPathName()),
+                    tr("dialogs.overwrite"), tr("dialogs.cancel"))) {
                 lastError_.clear();
                 return false;
             }
-            if (!saveProjectAs(withProjectExtension(chosen))) {
+            if (!saveProjectAs(file)) {
                 juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::WarningIcon,
                                                        "Save Failed",
                                                        "Could not save project: " + lastError_);

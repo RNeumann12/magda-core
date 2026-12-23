@@ -1215,6 +1215,8 @@ class TrackManager : public daw::audio::DeviceIdAllocator, public daw::audio::De
     void addMod(const ChainNodePath& path, int slotIndex, ModType type,
                 LFOWaveform waveform = LFOWaveform::Sine, const juce::String& extensionType = {});
     void removeMod(const ChainNodePath& path, int modIndex);
+    /// Links at 100%, so a target picked from a menu is heard at once. An existing link keeps
+    /// its amount.
     void setModTarget(const ChainNodePath& path, int modIndex, const ControlTarget& target);
     void setModLinkAmount(const ChainNodePath& path, int modIndex, const ControlTarget& target,
                           float amount);
@@ -1267,6 +1269,16 @@ class TrackManager : public daw::audio::DeviceIdAllocator, public daw::audio::De
     void updateAllMods(double deltaTime, double bpm = 120.0, bool transportJustStarted = false,
                        bool transportJustLooped = false, bool transportJustStopped = false,
                        bool transportPlaying = false);
+
+    /**
+     * @brief Show where the engine has an envelope or a follower: its value, and an envelope's
+     *        stage as AdsrStage counts them.
+     *
+     * Silent, like updateAllMods, which leaves both kinds' values to this. Does nothing if
+     * @p path no longer holds a modifier @p modId of type @p type.
+     */
+    void setModLiveValue(const ChainNodePath& path, ModId modId, ModType type, float value,
+                         int envStage);
 
     /**
      * @brief Signal that a MIDI note-on was received on a track

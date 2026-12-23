@@ -32,6 +32,7 @@ set(TEST_SOURCES
     midi/test_midi_clip_split.cpp
     midi/test_midi_legato.cpp
     midi/test_midi_split_glue.cpp
+    midi/test_midi_note_mute.cpp
     midi/test_midi_key_scale.cpp
     midi/test_midi_offset.cpp
     midi/test_midi_export_range.cpp
@@ -283,6 +284,8 @@ set(TEST_SOURCES
     ui/test_cpu_deadline_mark.cpp
     # Hardware channels labelled by the interface's own names (#2734)
     ui/test_channel_labels.cpp
+    ui/test_overwrite_prompt.cpp
+    ui/test_pinned_section_policy.cpp
     # Tracktion's saved audio interface, migrated to AudioIOService (#2746)
     audio/test_legacy_audio_settings.cpp
     # The CPU readout averaged over whole windows, not a few blocks
@@ -419,6 +422,7 @@ set(TEST_SOURCES
     remote/test_remote_permission_conformance.cpp
     remote/test_remote_service.cpp
     remote/test_remote_mpe_expression.cpp
+    remote/test_remote_note_mute.cpp
     remote/test_remote_markers.cpp
     remote/test_remote_view.cpp
     remote/test_remote_track_roles.cpp
@@ -467,6 +471,7 @@ set(TEST_SOURCES
     # Loudness range in the mix analysis (#3079)
     audio/test_mix_analysis_loudness_range.cpp
     audio/test_mix_analysis_bands.cpp
+    audio/test_mix_analysis_transport.cpp
     # Spectrum Analyzer overlap, columns and note readout (#3185)
     audio/test_spectrum_analysis.cpp
     # Oscilloscope trigger, interpolation and envelope (#3186)
@@ -608,6 +613,12 @@ set(TEST_SOURCES
     # What the UI reads back (#2122): the modifier's output and the parameter's
     # resolved value, published by the block that produced them.
     list(APPEND TEST_SOURCES engine/test_value_taps.cpp)
+    # The host copying them into the model for the envelope and follower displays.
+    list(APPEND TEST_SOURCES engine/test_modifier_readouts.cpp)
+    # A Drum Grid's modifiers and macros reaching its pads. ParamLinkResolver builds into
+    # magda_daw_app, so the test needs it directly.
+    list(APPEND TEST_SOURCES engine/test_pad_modulation_scope.cpp)
+    list(APPEND TEST_SOURCES ../magda/daw/ui/components/chain/params/ParamLinkResolver.cpp)
     list(APPEND TEST_SOURCES engine/test_tempo_map.cpp)
     list(APPEND TEST_SOURCES engine/test_transport_clock.cpp)
     # What crosses between the transport and a Link session (#3189).

@@ -280,7 +280,11 @@
     "new_project": "New Project",
     "save_project": "Save Project",
     "save_project_as": "Save Project As",
-    "replace_project": "This project already exists. Replace it?",
+    "overwrite_project.title": "Overwrite Project?",
+    "overwrite_project.body": "This project already exists:\n{0}\n\nIf you overwrite it, its current contents are lost.",
+    "overwrite_file.title": "Overwrite File?",
+    "overwrite_file.body": "This file already exists:\n{0}\n\nIf you overwrite it, its current contents are lost.",
+    "overwrite": "Overwrite",
     "close_project": "Close Project",
     "export_audio": "Export Audio",
     "about": "About {0}",
@@ -527,12 +531,14 @@
     "alert.stems_success_prefix": "{0} stems exported to:",
     "alert.replace_title": "Replace Files?",
     "alert.replace_body": "{0} of the stems already exist in this folder. Replace them?",
-    "alert.replace_mix_body": "This file already exists. Replace it?",
     "alert.replace_button": "Replace",
     "alert.stems_review_title": "Review stem export",
     "alert.stems_review_body": "{0} files will be exported to",
     "alert.stems_review_more": "And {0} more files",
     "error.no_stems": "There are no tracks to export: every track is muted or off."
+  },
+  "render": {
+    "refused_recording": "Stop recording first. Rendering would end the take."
   },
   "mix_analysis": {
     "cleanup_failed": "Cleaning up after mix analysis failed."

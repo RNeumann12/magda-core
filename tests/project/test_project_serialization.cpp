@@ -488,30 +488,6 @@ struct ScopedTestDataDir {
     }
 };
 
-TEST_CASE("A save names the existing project it would replace without the dialog asking",
-          "[project][save][3775]") {
-    ProjectTestFixture fixture;
-    auto& projects = ProjectManager::getInstance();
-    REQUIRE(projects.newProject(ProjectManager::UnsavedChangesPolicy::Discard));
-
-    const auto typed = fixture.createTempProjectFile(".mgd");
-    const auto saved = ProjectTestFixture::wrappedPath(typed);
-    CHECK(projects.projectReplacedUnasked(typed) == juce::File());
-    REQUIRE(projects.saveProjectAs(typed));
-    REQUIRE(projects.newProject(ProjectManager::UnsavedChangesPolicy::Discard));
-
-    // From the folder above, whatever extension was typed, or none.
-    CHECK(projects.projectReplacedUnasked(typed) == saved);
-    CHECK(projects.projectReplacedUnasked(typed.withFileExtension(".wav")) == saved);
-    CHECK(projects.projectReplacedUnasked(typed.withFileExtension("")) == saved);
-    // Inside its folder the dialog asks for the project's own name, but not for another extension.
-    CHECK(projects.projectReplacedUnasked(saved) == juce::File());
-    CHECK(projects.projectReplacedUnasked(saved.withFileExtension(".wav")) == saved);
-    // A new name replaces nothing.
-    CHECK(projects.projectReplacedUnasked(typed.getSiblingFile("another-" + typed.getFileName())) ==
-          juce::File());
-}
-
 TEST_CASE("Saving a v0 project does not offer to replace the original it never overwrites",
           "[project][save][3775]") {
     // An untagged build is versioned by its commit hash, which has no major version to compare.
@@ -536,9 +512,9 @@ TEST_CASE("Saving a v0 project does not offer to replace the original it never o
     REQUIRE(projects.loadProject(original));
     REQUIRE(projects.requiresV1ProjectCopy());
 
-    CHECK(projects.projectReplacedUnasked(typed) == juce::File());
+    CHECK(projects.projectReplacedUnasked(typed, typed) == juce::File());
     CHECK_FALSE(projects.saveProjectAs(typed));
-    CHECK(projects.projectReplacedUnasked(otherTyped) ==
+    CHECK(projects.projectReplacedUnasked(otherTyped, otherTyped) ==
           ProjectTestFixture::wrappedPath(otherTyped));
 
     REQUIRE(projects.newProject(ProjectManager::UnsavedChangesPolicy::Discard));
@@ -603,6 +579,31 @@ TEST_CASE("Never-saved projects autosave and recover with their temp media",
     StagedProjectData saved;
     REQUIRE(ProjectSerializer::loadAndStage(savedProject, saved));
     REQUIRE(saved.info.autosaveMediaDirectory.isEmpty());
+}
+
+TEST_CASE("Save As reports the project it would replace inside the wrapper folder",
+          "[project][save][3775]") {
+    ScopedTestDataDir dataDir("magda-save-as-replace-test");
+    ProjectTestFixture fixture;
+    auto& projects = ProjectManager::getInstance();
+    REQUIRE(projects.newProject(ProjectManager::UnsavedChangesPolicy::Discard));
+
+    const auto typed = fixture.createTempProjectFile(".mgd");
+    const auto existing = ProjectTestFixture::wrappedPath(typed);
+    REQUIRE(projects.projectReplacedUnasked(typed, typed) == juce::File());
+
+    REQUIRE(projects.saveProjectAs(typed));
+    REQUIRE(existing.existsAsFile());
+    // Its own file is not another project.
+    REQUIRE(projects.projectReplacedUnasked(typed, typed) == juce::File());
+
+    REQUIRE(projects.newProject(ProjectManager::UnsavedChangesPolicy::Discard));
+    REQUIRE(projects.projectReplacedUnasked(typed, typed) == existing);
+    REQUIRE(projects.projectReplacedUnasked(typed, typed.withFileExtension(".wav")) == existing);
+    // Picked inside its folder, where the dialog asked itself.
+    REQUIRE(projects.projectReplacedUnasked(existing, existing) == juce::File());
+    // There, but typed without the extension: the dialog checked another name.
+    REQUIRE(projects.projectReplacedUnasked(existing, existing.withFileExtension("")) == existing);
 }
 
 TEST_CASE("An autosave written off the message thread is the session's once committed",
@@ -4488,6 +4489,7 @@ TEST_CASE("Expressive MIDI events and stable ids roundtrip", "[project][serializ
     keyswitch.startBeat = 0.0;
     keyswitch.lengthBeats = 0.25;
     keyswitch.keyswitch = true;
+    keyswitch.muted = true;
     clip.midiNotes.push_back(keyswitch);
 
     MidiCCData cc;
@@ -4530,6 +4532,7 @@ TEST_CASE("Expressive MIDI events and stable ids roundtrip", "[project][serializ
     REQUIRE(loaded->midiNotes.size() == 1);
     REQUIRE(loaded->midiNotes[0].id == 1);
     REQUIRE(loaded->midiNotes[0].keyswitch);
+    REQUIRE(loaded->midiNotes[0].muted);
     REQUIRE(loaded->midiCCData.size() == 1);
     REQUIRE(loaded->midiCCData[0].id == 2);
     REQUIRE(loaded->midiCCData[0].curveType == MidiCurveType::Bezier);

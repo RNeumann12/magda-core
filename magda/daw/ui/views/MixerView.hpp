@@ -48,6 +48,7 @@ class MagdaDevice;
 
 // Forward declarations
 class AudioEngine;
+class PinnedSectionDivider;
 class UndoableCommand;
 
 /**
@@ -344,11 +345,15 @@ class MixerView : public juce::Component,
     std::unique_ptr<juce::Component> channelContainer;
     std::unique_ptr<MainViewScrollContainer> scrollContainer_;
 
-    // Returns keep their own space beside the master and scroll when it is full.
+    // Aux section between channels and master, scrolling apart from the channels
     std::unique_ptr<juce::Component> pinnedContainer;
-    std::unique_ptr<WheelForwardingViewport> returnsViewport_;
-    std::unique_ptr<MainViewScrollContainer> returnsScroll_;
+    std::unique_ptr<WheelForwardingViewport> pinnedViewport_;
+    std::unique_ptr<MainViewScrollContainer> pinnedScroll_;
     static constexpr int PINNED_SPACER_WIDTH = 16;
+
+    // The gap between channels and aux strips, dragged to share the width between them
+    std::unique_ptr<PinnedSectionDivider> pinnedDivider_;
+    int laidOutAuxWidth_ = 0;  // The configured width at the last layout
 
     // Resize handle for channel width
     class ChannelResizeHandle : public juce::Component {
@@ -403,6 +408,7 @@ class MixerView : public juce::Component,
     std::unique_ptr<MixerToggleRail> toggleRail_;
 
     void rebuildChannelStrips();
+    void layoutPinnedStrips(juce::Rectangle<int>& bounds);
     void relayoutAllStrips();
     void refreshAllAnalyserSettings();
     // Ensure every non-master track has (or lacks) the Oscilloscope /

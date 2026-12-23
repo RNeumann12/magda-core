@@ -37,6 +37,7 @@
 #include "core/TempoAutomationCommands.hpp"
 #include "core/ViewModeController.hpp"
 #include "engine/AudioEngine.hpp"
+#include "engine/OfflineRenderRefusal.hpp"
 #include "project/ProjectManager.hpp"
 #include "unreleased_features.hpp"
 
@@ -364,7 +365,8 @@ void MainWindow::MainComponent::getCommandInfo(juce::CommandID commandID,
             break;
 
         case toggleClipEnabled:
-            result.setInfo("Enable/Disable Clip", "Enable or disable selected clips", "Edit", 0);
+            result.setInfo("Enable/Disable Clip",
+                           "Enable or disable selected clips, or mute selected notes", "Edit", 0);
             result.addDefaultKeypress('0', 0);
             break;
 
@@ -1736,6 +1738,10 @@ bool MainWindow::MainComponent::perform(const InvocationInfo& info) {
             auto* engine = getAudioEngine();
             if (!engine || selectedClips.empty())
                 return true;
+            if (const auto why = offlineRenderRefusal(*engine); why.isNotEmpty()) {
+                daw::ui::Toast::showGlobal(why, 5000);
+                return true;
+            }
 
             std::vector<ClipId> audioClips;
             for (auto cid : selectedClips) {
@@ -1776,6 +1782,10 @@ bool MainWindow::MainComponent::perform(const InvocationInfo& info) {
             const auto& state = mainView->getTimelineController().getState();
             if (!state.selection.isActive() || state.selection.visuallyHidden)
                 return true;
+            if (const auto why = offlineRenderRefusal(*engine); why.isNotEmpty()) {
+                daw::ui::Toast::showGlobal(why, 5000);
+                return true;
+            }
 
             auto visibleTracks = TrackManager::getInstance().getVisibleTracks(
                 ViewModeController::getInstance().getViewMode());
@@ -1835,6 +1845,14 @@ bool MainWindow::MainComponent::perform(const InvocationInfo& info) {
         }
 
         case toggleClipEnabled: {
+            if (selectionManager.hasNoteSelection()) {
+                const auto& notes = selectionManager.getNoteSelection();
+                if (const auto* clip = clipManager.getClip(notes.clipId); clip != nullptr)
+                    setMidiNotesMutedWithUndo(
+                        notes.clipId, notes.noteIndices,
+                        !allMidiNotesMuted(clip->midiEventState(), notes.noteIndices));
+                return true;
+            }
             const auto selectedClips = selectionManager.getSelectedClips();
             if (!selectedClips.empty()) {
                 // Uniform set: the anchor clip (the inspector's "primary" =

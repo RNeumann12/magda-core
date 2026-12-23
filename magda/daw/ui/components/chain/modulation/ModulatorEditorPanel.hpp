@@ -157,7 +157,7 @@ class WaveformDisplay : public juce::Component, private juce::Timer {
  * Draws the attack/decay/sustain/release shape from the mod's envelope fields
  * and a moving dot at the current value, with the active stage shown as a
  * label. Read-only (the A/D/S/R/curve sliders edit the values); the stage and
- * value are overlaid from the live modifier by the audio bridge.
+ * value are the engine's (TrackManager::setModLiveValue).
  */
 class EnvelopeDisplay : public juce::Component, private juce::Timer {
   public:
@@ -289,12 +289,11 @@ class EnvelopeDisplay : public juce::Component, private juce::Timer {
 };
 
 /**
- * @brief Scrolling history display for the Random modulator's live output.
+ * @brief Scrolling history display for a Random's or a Follower's output.
  *
- * The random output has no deterministic waveform to draw, so we scroll a
- * short ring buffer of recent output values left-to-right (oldest -> newest),
- * fed from ModInfo::value (overlaid from the live modifier on the audio
- * thread) on each 30fps tick.
+ * Neither has a deterministic waveform to draw, so we scroll a short ring
+ * buffer of recent output values left-to-right (oldest -> newest), fed from
+ * ModInfo::value on each 30fps tick.
  */
 class RandomDisplay : public juce::Component, private juce::Timer {
   public:
@@ -432,11 +431,6 @@ class ModulatorEditorPanel : public juce::Component,
     // AutomationTarget with AutomationManager — drives the standard purple
     // highlight + touch-suppression that plugin-param sliders already use.
     void setOwnerPath(magda::TrackId trackId, const magda::ChainNodePath& devicePath);
-
-    // Set a resolver for getting parameter names from device/param IDs
-    void setParamNameResolver(std::function<juce::String(magda::DeviceId, int)> resolver) {
-        paramNameResolver_ = std::move(resolver);
-    }
 
     // Set the selected mod index (-1 for none)
     void setSelectedModIndex(int index);
@@ -632,7 +626,6 @@ class ModulatorEditorPanel : public juce::Component,
     bool controlsPageReplaced() const {
         return isFollowerMode_ || isExtensionMode_;
     }
-    std::function<juce::String(magda::DeviceId, int)> paramNameResolver_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ModulatorEditorPanel)
 };

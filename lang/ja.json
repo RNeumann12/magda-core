@@ -195,7 +195,6 @@
     "new_project": "新規プロジェクト",
     "save_project": "プロジェクトを保存",
     "save_project_as": "名前を付けてプロジェクトを保存",
-    "replace_project": "このプロジェクトは既に存在します。置き換えますか？",
     "close_project": "プロジェクトを閉じる",
     "export_audio": "オーディオのエクスポート",
     "about": "{0}について",

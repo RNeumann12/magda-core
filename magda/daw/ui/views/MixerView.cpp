@@ -23,6 +23,8 @@
 #include "../themes/ActiveTheme.hpp"
 #include "../themes/FontManager.hpp"
 #include "../utils/SelectionPolicy.hpp"
+#include "PinnedSectionDivider.hpp"
+#include "PinnedSectionPolicy.hpp"
 #include "components/chain/custom_ui/DeviceTelemetrySources.hpp"
 #include "core/ChainNodePath.hpp"
 #include "core/Config.hpp"
@@ -1841,6 +1843,9 @@ void MixerView::configChanged() {
     for (auto* strips : {&channelStrips, &pinnedStrips})
         for (auto& strip : *strips)
             strip->applyLabelColour();
+    // The Session View drags the same width.
+    if (Config::getInstance().getAuxSectionWidth() != laidOutAuxWidth_)
+        resized();
     repaint();
 }
 
@@ -2026,15 +2031,22 @@ MixerView::MixerView(AudioEngine* audioEngine) : audioEngine_(audioEngine) {
     scrollContainer_->bindViewport(*channelViewport, true, false);
     addAndMakeVisible(*scrollContainer_);
 
+    // Aux strips keep their own section beside the master and scroll on their own.
     pinnedContainer = std::make_unique<juce::Component>();
-    returnsViewport_ = std::make_unique<WheelForwardingViewport>();
-    returnsViewport_->setViewedComponent(pinnedContainer.get(), false);
-    returnsViewport_->setScrollBarsShown(false, false, false, true);
-    addAndMakeVisible(*returnsViewport_);
-    returnsScroll_ = std::make_unique<MainViewScrollContainer>(
+    pinnedViewport_ = std::make_unique<WheelForwardingViewport>();
+    pinnedViewport_->setViewedComponent(pinnedContainer.get(), false);
+    pinnedViewport_->setScrollBarsShown(false, false, false, true);
+    addAndMakeVisible(*pinnedViewport_);
+
+    pinnedScroll_ = std::make_unique<MainViewScrollContainer>(
         ZoomScrollBar::InteractionMode::ScrollOnly, ZoomScrollBar::InteractionMode::ScrollOnly);
-    returnsScroll_->bindViewport(*returnsViewport_, true, false);
-    addAndMakeVisible(*returnsScroll_);
+    pinnedScroll_->bindViewport(*pinnedViewport_, true, false);
+    addAndMakeVisible(*pinnedScroll_);
+
+    pinnedDivider_ = std::make_unique<PinnedSectionDivider>();
+    pinnedDivider_->currentWidth = [this] { return pinnedViewport_->getWidth(); };
+    pinnedDivider_->relayout = [this] { resized(); };
+    addChildComponent(*pinnedDivider_);
 
     // Create master strip (uses shared MasterChannelStrip component)
     masterStrip = std::make_unique<MasterChannelStrip>(MasterChannelStrip::Orientation::Vertical);
@@ -2117,9 +2129,10 @@ MixerView::~MixerView() {
     pinnedStrips.clear();
     masterStrip.reset();
     debugPanel_.reset();
-    returnsScroll_.reset();
-    returnsViewport_.reset();
+    pinnedDivider_.reset();
+    pinnedScroll_.reset();
     pinnedContainer.reset();
+    pinnedViewport_.reset();
     scrollContainer_.reset();
     channelContainer.reset();
     channelViewport.reset();
@@ -2508,7 +2521,7 @@ void MixerView::paint(juce::Graphics& g) {
         g.drawText(name, band.reduced(7, 0), juce::Justification::centredLeft);
     };
     paintSection(channelViewport->getBounds(), "Tracks");
-    paintSection(returnsViewport_->getBounds(), "Returns");
+    paintSection(pinnedViewport_->getBounds(), "Returns");
     if (masterStrip->isVisible())
         paintSection(masterStrip->getBounds(), "Output");
 
@@ -2719,8 +2732,8 @@ void MixerView::resized() {
     auto bounds = getLocalBounds();
     scrollContainer_->setBounds(getLocalBounds());
     scrollContainer_->setAutoHideEnabled(Config::getInstance().getMainViewScrollbarsAutoHide());
-    returnsScroll_->setBounds(getLocalBounds());
-    returnsScroll_->setAutoHideEnabled(Config::getInstance().getMainViewScrollbarsAutoHide());
+    pinnedScroll_->setBounds(getLocalBounds());
+    pinnedScroll_->setAutoHideEnabled(Config::getInstance().getMainViewScrollbarsAutoHide());
 
     // Mixer-wide controls above the channel strips.
     if (toggleRail_) {
@@ -2738,33 +2751,6 @@ void MixerView::resized() {
                                    .withTrimmedBottom(MainViewScrollContainer::SLIM_BAR_HEIGHT));
     }
 
-    // A long return bank must leave room for the regular channel viewport.
-    int totalReturnWidth = 0;
-    for (const auto& strip : pinnedStrips)
-        totalReturnWidth += strip->preferredChannelWidth();
-    const bool hasTracks = !orderedStrips_.empty() || !channelStrips.empty();
-    const int returnBudget = hasTracks ? bounds.getWidth() / 2 : bounds.getWidth();
-    const auto returnsArea = bounds.removeFromRight(juce::jmin(totalReturnWidth, returnBudget));
-    if (hasTracks && returnsArea.getWidth() > 0)
-        bounds.removeFromRight(PINNED_SPACER_WIDTH);
-
-    returnsViewport_->setBounds(returnsArea);
-    returnsViewport_->setVisible(!returnsArea.isEmpty());
-    pinnedContainer->setSize(totalReturnWidth, returnsArea.getHeight());
-    int returnX = 0;
-    for (auto& strip : pinnedStrips) {
-        const int width = strip->preferredChannelWidth();
-        strip->setBounds(returnX, 0, width, returnsArea.getHeight());
-        returnX += width;
-    }
-    returnsScroll_->setAxisLayout(
-        MainViewScrollContainer::Axis::Horizontal,
-        returnsArea.withTrimmedTop(
-            juce::jmax(0, returnsArea.getHeight() - MainViewScrollContainer::SLIM_BAR_HEIGHT)),
-        !returnsArea.isEmpty() && totalReturnWidth > returnsArea.getWidth());
-    returnsScroll_->syncFromViewport();
-    returnsScroll_->toFront(false);
-
     // 1px left border padding (visible when side panel is collapsed)
     bounds.removeFromLeft(1);
 
@@ -2780,6 +2766,8 @@ void MixerView::resized() {
         int stripWidth = orderedStripWidth(*strip);
         containerWidth += stripWidth;
     }
+
+    layoutPinnedStrips(bounds);
 
     const bool needsHorizontalScrollBar = containerWidth > bounds.getWidth();
     scrollContainer_->setAxisLayout(
@@ -2806,6 +2794,43 @@ void MixerView::resized() {
     scrollContainer_->syncFromViewport();
     scrollContainer_->toFront(false);
     repaint();
+}
+
+void MixerView::layoutPinnedStrips(juce::Rectangle<int>& bounds) {
+    laidOutAuxWidth_ = Config::getInstance().getAuxSectionWidth();
+    int pinnedWidth = 0;
+    for (const auto& strip : pinnedStrips)
+        pinnedWidth += strip->preferredChannelWidth();
+
+    juce::Rectangle<int> area;
+    if (pinnedWidth > 0) {
+        const int available = bounds.getWidth() - PINNED_SPACER_WIDTH;
+        const auto limits = pinned_section::sizeLimits(
+            pinnedWidth, available, DEFAULT_CHANNEL_WIDTH, DEFAULT_CHANNEL_WIDTH);
+        area = bounds.removeFromRight(
+            pinned_section::visibleSize(limits, available / 4, laidOutAuxWidth_));
+        pinnedDivider_->setBounds(bounds.removeFromRight(PINNED_SPACER_WIDTH));
+        pinnedDivider_->setVisible(limits.min < limits.max);
+    } else {
+        pinnedDivider_->setVisible(false);
+    }
+
+    pinnedViewport_->setBounds(area);
+    pinnedContainer->setSize(pinnedWidth, area.getHeight());
+    int xPos = 0;
+    for (auto& strip : pinnedStrips) {
+        const int stripWidth = strip->preferredChannelWidth();
+        strip->setBounds(xPos, 0, stripWidth, area.getHeight());
+        xPos += stripWidth;
+    }
+
+    pinnedScroll_->setAxisLayout(
+        MainViewScrollContainer::Axis::Horizontal,
+        area.withTop(area.getBottom() - MainViewScrollContainer::SLIM_BAR_HEIGHT),
+        pinnedWidth > area.getWidth());
+    pinnedScroll_->setAxisLayout(MainViewScrollContainer::Axis::Vertical, {}, false);
+    pinnedScroll_->syncFromViewport();
+    pinnedScroll_->toFront(false);
 }
 
 void MixerView::wireChannelResizeHandle(ChannelResizeHandle& handle) {

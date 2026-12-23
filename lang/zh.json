@@ -195,7 +195,6 @@
     "new_project": "新建工程",
     "save_project": "保存工程",
     "save_project_as": "工程另存为",
-    "replace_project": "该工程已存在。要替换吗？",
     "close_project": "关闭工程",
     "export_audio": "导出音频",
     "about": "关于 {0}",
