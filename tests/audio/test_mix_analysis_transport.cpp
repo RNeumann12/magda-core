@@ -6,25 +6,47 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <functional>
+#include <memory>
 #include <optional>
-#include <vector>
+#include <utility>
 
 #include "../TestAudioEngine.hpp"
 #include "magda/daw/audio/analysis/OfflineMixAnalysis.hpp"
+#include "magda/daw/project/ProjectManager.hpp"
 
 using magda::daw::audio::OfflineMixAnalysis;
 
 namespace {
 
-/** @brief Notes what each render session was asked to do, and opens none. */
+/** @brief Counts its render sessions, which stop playback as the real ones do and render nothing.
+ */
 class SessionNotingEngine final : public magda::test::TestAudioEngine {
   public:
     std::unique_ptr<magda::OfflineRenderSession> createOfflineRenderSession(bool resume) override {
-        resumes.push_back(resume);
-        return nullptr;
+        ++sessions;
+        playing = false;
+        return std::make_unique<Session>(*this, resume);
     }
 
-    std::vector<bool> resumes;
+    int sessions = 0;
+    std::function<void()> duringRender;
+
+  private:
+    struct Session final : magda::OfflineRenderSession {
+        Session(SessionNotingEngine& e, bool r) : engine(e), resume(r) {}
+        ~Session() override {
+            if (resume)
+                engine.play();
+        }
+        std::unique_ptr<magda::OfflineRenderTask> createTask(
+            const magda::OfflineRenderRequest&) override {
+            if (auto during = std::exchange(engine.duringRender, {}))
+                during();
+            return nullptr;
+        }
+        SessionNotingEngine& engine;
+        bool resume;
+    };
 };
 
 /** @brief Runs an analysis to its end, with @p afterStart between its start and its render. */
@@ -65,7 +87,8 @@ TEST_CASE("Analysing the mix leaves a recording running", "[mix-analysis][3781]"
         CHECK(result.error == "Stop recording before analysing the mix.");
     }
 
-    CHECK(engine.resumes.empty());
+    CHECK(engine.sessions == 0);
+    CHECK(engine.playing);
 }
 
 TEST_CASE("Analysing the mix resumes playback only if it was playing", "[mix-analysis][3781]") {
@@ -75,8 +98,26 @@ TEST_CASE("Analysing the mix resumes playback only if it was playing", "[mix-ana
 
     for (const bool playing : {true, false}) {
         engine.playing = playing;
-        engine.resumes.clear();
+        engine.sessions = 0;
         analyse(engine);
-        CHECK(engine.resumes == std::vector<bool>{playing});
+        CHECK(engine.sessions == 1);
+        CHECK(engine.playing == playing);
     }
+}
+
+TEST_CASE("Analysing the mix does not start a project opened meanwhile", "[mix-analysis]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    SessionNotingEngine engine;
+    engine.recording = false;
+    engine.playing = true;
+
+    bool opened = false;
+    engine.duringRender = [&opened] {
+        using magda::ProjectManager;
+        opened =
+            ProjectManager::getInstance().newProject(ProjectManager::UnsavedChangesPolicy::Discard);
+    };
+    analyse(engine);
+    REQUIRE(opened);
+    CHECK_FALSE(engine.playing);
 }
