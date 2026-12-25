@@ -5578,8 +5578,7 @@ OperationRegistry::OperationRegistry() {
         setSchemaProperty(parameterTextResult, "targetValueText",
                           parseSchema(R"json({"type":"string",
             "description":"Display text for the selected target."})json"));
-        setSchemaProperty(parameterTextResult, "writePending",
-                          parseSchema(R"json({"type":"boolean",
+        setSchemaProperty(parameterTextResult, "writePending", parseSchema(R"json({"type":"boolean",
             "description":"The current display still differs from the selected target; poll devices.listParameters to confirm."})json"));
         parameterTextResult["required"].getArray()->add("targetValueText");
         parameterTextResult["required"].getArray()->add("writePending");
