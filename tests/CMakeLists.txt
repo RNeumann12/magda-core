@@ -603,6 +603,7 @@ set(TEST_SOURCES
     list(APPEND TEST_SOURCES engine/test_mod_random.cpp)
     list(APPEND TEST_SOURCES engine/test_mod_follower.cpp)
     list(APPEND TEST_SOURCES engine/test_mod_feeds.cpp)
+    list(APPEND TEST_SOURCES engine/test_chain_midi_out.cpp)
     list(APPEND TEST_SOURCES engine/test_mod_sample_identity.cpp)
     # Note-triggered modifiers at the note's sample (#3530).
     list(APPEND TEST_SOURCES engine/test_mod_note_timing.cpp)
@@ -747,6 +748,9 @@ set(TEST_SOURCES
     # The default Faust synth patch, compiled and played through libfaust (#2237).
     list(APPEND TEST_SOURCES dsp/test_faust_default_synth_patch.cpp)
     list(APPEND TEST_SOURCES dsp/test_faust_initial_smoothing.cpp)
+    list(APPEND TEST_SOURCES dsp/test_faust_factory_cache.cpp)
+    list(APPEND TEST_SOURCES dsp/test_faust_syntax_errors.cpp)
+    list(APPEND TEST_SOURCES devices/test_device_patch_loads.cpp)
 
     # The device layer under the engine (#2174): the app's own catalogs asked
     # for a Device op's device, and a shipped device rendered through the

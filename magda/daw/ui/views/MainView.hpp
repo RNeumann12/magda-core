@@ -486,6 +486,10 @@ class MainView::MasterHeaderPanel : public juce::Component,
     void paintOverChildren(juce::Graphics& g) override;
     void resized() override;
     void mouseDown(const juce::MouseEvent& event) override;
+    void mouseDoubleClick(const juce::MouseEvent& event) override;
+
+    /// Double-click off the controls, as on a track header.
+    std::function<void()> onDoubleClicked;
 
     // TrackManagerListener
     void tracksChanged() override {}
@@ -597,6 +601,10 @@ class MainView::AuxHeadersPanel : public juce::Component,
     void paintOverChildren(juce::Graphics& g) override;
     void resized() override;
     void mouseDown(const juce::MouseEvent& event) override;
+    void mouseDoubleClick(const juce::MouseEvent& event) override;
+
+    /// Double-click off the controls, as on a track header.
+    std::function<void()> onDoubleClicked;
 
     // TrackManagerListener
     void tracksChanged() override;
@@ -637,6 +645,7 @@ class MainView::AuxHeadersPanel : public juce::Component,
     juce::Rectangle<int> rowBounds(size_t index) const;
     // The self-listener delivers a click on the panel itself twice.
     juce::Time lastMouseDownEventTime_;
+    juce::Time lastDoubleClickEventTime_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(AuxHeadersPanel)
 };

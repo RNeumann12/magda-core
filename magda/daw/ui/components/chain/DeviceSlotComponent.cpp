@@ -11,7 +11,6 @@
 #include "ai/AIPanelComponent.hpp"
 #include "audio/DeviceMeters.hpp"
 #include "audio/DeviceParameterList.hpp"
-#include "audio/TrackMeters.hpp"
 #include "audio/io/AudioIOControl.hpp"
 #include "audio/plugins/InternalPluginRegistry.hpp"
 #include "audio/plugins/MagdaSamplerPlugin.hpp"
@@ -22,6 +21,7 @@
 #include "core/PluginCapabilities.hpp"
 #include "core/PluginParameterConfigStore.hpp"
 #include "core/PluginPresetScanner.hpp"
+#include "core/PresetDrops.hpp"
 #include "core/SelectionManager.hpp"
 #include "core/TrackAvailability.hpp"
 #include "core/TrackCommands.hpp"
@@ -68,7 +68,6 @@
 #include "slot/DeviceSlotTraits.hpp"
 #include "slot/SequencerDeviceControls.hpp"
 #include "ui/components/common/InternalFileDrag.hpp"
-#include "ui/components/common/MidiActivityLed.hpp"
 #include "ui/components/mixer/LevelMeterScale.hpp"
 #include "ui/state/ExpandedFaceplate.hpp"
 #include "ui/themes/ActiveTheme.hpp"
@@ -762,9 +761,9 @@ bool DeviceSlotComponent::hasMeterStrip() const {
     const bool onChordTrack = track != nullptr && track->type == magda::TrackType::Chord;
     if (stripsAnalysisChrome() || onChordTrack)
         return false;
-    // MIDI devices emit no audio; only the note-strip utilities keep a meter.
+    // MIDI devices emit no audio; only the ones with a note strip keep a meter.
     const bool midiDevice = device_.deviceType == magda::DeviceType::MIDI || traits_.isChordEngine;
-    return !midiDevice || isMidiUtilityDeviceSlot(traits_);
+    return !midiDevice || showsMidiNoteStrip(traits_);
 }
 
 int DeviceSlotComponent::sideStripWidth() const {
@@ -789,7 +788,7 @@ void DeviceSlotComponent::layoutSideStrip(juce::Rectangle<int> strip) {
     }
 
     auto area = strip.reduced(5, 6);
-    const bool utility = isMidiUtilityDeviceSlot(traits_);
+    const bool utility = showsMidiNoteStrip(traits_);
     // Dry/wet only means something on an audio effect.
     const bool mix =
         traits_.showsAllControls || (!utility && device_.deviceType == magda::DeviceType::Effect &&
@@ -1478,11 +1477,8 @@ void DeviceSlotComponent::timerCallback() {
     if (!engine)
         return;
 
-    // The header LED holds for a few frames after the track's MIDI activity moves, when the
-    // track monitors its input (#3175).
-    const auto* track = magda::TrackManager::getInstance().getTrack(nodePath_.trackId);
-    if (midiLed_.update(engine->meters().midiActivity.getActivityCounter(nodePath_.trackId),
-                        track != nullptr && showsLiveMidiActivity(*track, engine->isPlaying())))
+    // The header LED holds for a few frames after MIDI leaves the device (#3798).
+    if (midiLed_.update(engine->deviceMeters().deviceMidiOut(nodePath_), true))
         repaint(midiLedArea_.expanded(4));
 
     // A faceplate bound to anything but the device rendering now rebinds here:
@@ -1515,10 +1511,9 @@ void DeviceSlotComponent::timerCallback() {
         }
     }
 
-    if (traits_.isArpeggiator || traits_.isStrum || traits_.isStepSequencer ||
-        traits_.isPolyStepSequencer || traits_.isChordEngine) {
+    if (showsMidiNoteStrip(traits_)) {
         refreshDeviceSlotMidiActivity(traits_, customUI_, midiNoteStrip_, lastMidiNote_,
-                                      lastChordNotes_, lastChordCount_);
+                                      lastChordNotes_, lastChordCount_, lastSentNotes_);
 
         // Keep the step-record header toggle in sync with plugin state.
         if (stepRecordButton_ != nullptr) {
@@ -1820,7 +1815,8 @@ juce::File DeviceSlotComponent::fittingPresetIn(const juce::StringArray& files) 
     const auto& device = live != nullptr ? *live : device_;
     for (const auto& path : files) {
         const juce::File file(path);
-        if (magda::PluginPresetScanner::presetFitsDevice(file, device))
+        if (magda::PluginPresetScanner::presetFitsDevice(file, device) ||
+            magda::magdaPresetFitsDevice(file, device))
             return file;
     }
     return {};
@@ -1846,6 +1842,12 @@ void DeviceSlotComponent::filesDropped(const juce::StringArray& files, int, int)
     const auto file = fittingPresetIn(files);
     if (file == juce::File())
         return;
+
+    if (magda::magdaPresetFitsDevice(file, device_)) {
+        magda::daw::ui::loadMagdaPresetFile(file, device_.name, nodePath_,
+                                            presetMenuCallbacks().onPresetLoaded);
+        return;
+    }
 
     juce::Component::SafePointer<DeviceSlotComponent> self(this);
     magda::daw::ui::loadPluginPresetFile(nodePath_, file, [self]() {

@@ -525,13 +525,16 @@ class TrackChainContent::ChainContainer : public juce::Component,
             // Create DeviceInfo from dropped plugin
             const auto device = deviceInfoFromPluginDrag(*obj);
 
-            owner_.scrollToEndAfterNextDeviceChange_ = shouldScrollToEnd;
-            owner_.suppressNextImplicitScrollToEnd_ = !shouldScrollToEnd;
-            magda::TrackManager::getInstance().addDeviceToTrack(owner_.selectedTrackId_, device,
-                                                                insertIndex);
+            if (!warnIfDeviceRefused(magda::ChainNodePath::trackLevel(owner_.selectedTrackId_),
+                                     device)) {
+                owner_.scrollToEndAfterNextDeviceChange_ = shouldScrollToEnd;
+                owner_.suppressNextImplicitScrollToEnd_ = !shouldScrollToEnd;
+                magda::TrackManager::getInstance().addDeviceToTrack(owner_.selectedTrackId_, device,
+                                                                    insertIndex);
 
-            DBG("Dropped plugin: " + juce::String(device.name) + " at index " +
-                juce::String(insertIndex));
+                DBG("Dropped plugin: " + juce::String(device.name) + " at index " +
+                    juce::String(insertIndex));
+            }
         }
         owner_.dropInsertIndex_ = -1;
         owner_.stopTimer();
@@ -659,7 +662,7 @@ class TrackChainContent::ChainContainer : public juce::Component,
                 continue;
             }
             if (!insertsElements)
-                owner_.setTrackPresetName(trackId, ref->name);
+                owner_.refreshPresetLabel();
             insertIndex += result.elementsInserted;
         }
     }
@@ -763,10 +766,10 @@ TrackChainContent::TrackChainContent()
     addDeviceButton_.setLookAndFeel(&SmallButtonLookAndFeel::getInstance());
     chainContainer_->addAndMakeVisible(addDeviceButton_);
 
-    insertStrip_ = std::make_unique<ChainInsertStrip>(*chainContainer_, [this]() {
+    insertStrip_ = std::make_unique<ChainInsertStrip>(*this, *chainContainer_, [this]() {
         std::vector<juce::Rectangle<int>> bounds;
         for (const auto& node : nodeComponents_)
-            bounds.push_back(node->getBounds());
+            bounds.push_back(ChainInsertStrip::restingBounds(*node));
         return bounds;
     });
     insertStrip_->isSuppressed = [this]() {
@@ -2871,7 +2874,7 @@ void TrackChainContent::showAddDeviceMenu(std::optional<int> insertIndex, juce::
             safeThis->insertStrip_->release();
     };
     showDeviceAddPopup(
-        {}, anchor,
+        magda::ChainNodePath::trackLevel(selectedTrackId_), anchor,
         [safeThis, trackId = selectedTrackId_, insertIndex](const magda::DeviceInfo& device) {
             if (safeThis != nullptr) {
                 safeThis->scrollToEndAfterNextDeviceChange_ = !insertIndex;
