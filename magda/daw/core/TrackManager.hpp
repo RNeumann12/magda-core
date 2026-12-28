@@ -5,6 +5,7 @@
 
 #include <array>
 #include <atomic>
+#include <bitset>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -1278,14 +1279,13 @@ class TrackManager : public daw::audio::DeviceIdAllocator, public daw::audio::De
                        bool transportPlaying = false);
 
     /**
-     * @brief Show where the engine has an envelope or a follower: its value, and an envelope's
-     *        stage as AdsrStage counts them.
+     * @brief Show where the engine has a modulator that follows it (ModInfo::followsEngine).
      *
-     * Silent, like updateAllMods, which leaves both kinds' values to this. Does nothing if
-     * @p path no longer holds a modifier @p modId of type @p type.
+     * Silent, like updateAllMods, which leaves these to it. Does nothing if @p path no longer
+     * holds such a modulator @p modId of type @p type.
      */
-    void setModLiveValue(const ChainNodePath& path, ModId modId, ModType type, float value,
-                         int envStage);
+    void setModLiveValue(const ChainNodePath& path, ModId modId, ModType type,
+                         const ModLiveValue& live);
 
     /**
      * @brief Signal that a MIDI note-on was received on a track
@@ -1293,8 +1293,10 @@ class TrackManager : public daw::audio::DeviceIdAllocator, public daw::audio::De
      * Called from MidiBridge when MIDI arrives. The next updateAllMods() tick
      * will reset phase on any mods with LFOTriggerMode::MIDI on this track.
      */
-    void triggerMidiNoteOn(TrackId trackId);
+    void triggerMidiNoteOn(TrackId trackId, int noteNumber);
     void triggerMidiNoteOff(TrackId trackId);
+    /** @brief The notes the engine started on a track, for sources that pass a range (#3757). */
+    void triggerMidiNotesStarted(TrackId trackId, const std::bitset<128>& notes);
     /** @brief Signal that every note the engine played on a track has ended (#3305). */
     void triggerMidiNotesEnded(TrackId trackId);
 
@@ -1571,7 +1573,8 @@ class TrackManager : public daw::audio::DeviceIdAllocator, public daw::audio::De
     // Written from MIDI thread, read from timer thread
     std::map<TrackId, int> pendingMidiNoteOns_;   // per-track note-on count (consumed each tick)
     std::map<TrackId, int> pendingMidiNoteOffs_;  // per-track note-off count (consumed each tick)
-    std::set<TrackId> pendingMidiNotesEnded_;     // tracks whose engine notes all ended
+    std::map<TrackId, std::bitset<128>> pendingMidiNotes_;  // which notes started
+    std::set<TrackId> pendingMidiNotesEnded_;               // tracks whose engine notes all ended
     std::mutex midiTriggerMutex_;
 
     // Per-track held note count (persists across ticks, updated in updateAllMods)

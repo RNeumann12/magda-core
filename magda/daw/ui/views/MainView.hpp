@@ -40,6 +40,7 @@ class MasterAutomationContentPanel;
 class LevelMeter;
 
 class MainView : public juce::Component,
+                 public juce::TooltipClient,
                  public juce::ScrollBar::Listener,
                  public juce::Timer,
                  public TimelineStateListener,
@@ -149,6 +150,7 @@ class MainView : public juce::Component,
 
     // Mouse handling for zoom
     void mouseDown(const juce::MouseEvent& event) override;
+    juce::String getTooltip() override;
     void mouseDrag(const juce::MouseEvent& event) override;
     void mouseUp(const juce::MouseEvent& event) override;
     void mouseMove(const juce::MouseEvent& event) override;
@@ -474,6 +476,7 @@ class MainView::SelectionOverlayComponent : public juce::Component {
 
 // Master header panel - matches track header style with controls
 class MainView::MasterHeaderPanel : public juce::Component,
+                                    public juce::SettableTooltipClient,
                                     public TrackManagerListener,
                                     public AutomationManagerListener,
                                     private SelectionManagerListener,
@@ -591,6 +594,7 @@ class MainView::MasterContentPanel : public juce::Component {
 
 // Aux headers panel - one row per aux track with name, volume, pan, mute/solo
 class MainView::AuxHeadersPanel : public juce::Component,
+                                  public juce::SettableTooltipClient,
                                   public TrackManagerListener,
                                   private SelectionManagerListener {
   public:

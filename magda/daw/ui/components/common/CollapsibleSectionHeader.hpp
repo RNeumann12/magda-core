@@ -10,6 +10,7 @@
 
 #include "../../themes/ActiveTheme.hpp"
 #include "../../themes/FontManager.hpp"
+#include "core/StringTable.hpp"
 
 namespace magda::daw::ui {
 
@@ -20,7 +21,7 @@ namespace magda::daw::ui {
  * selection changes and across panels that share the key. An optional caption and accessory
  * (a switch, say) sit at the right end; clicks on the accessory do not fold.
  */
-class CollapsibleSectionHeader : public juce::Component {
+class CollapsibleSectionHeader : public juce::Component, public juce::SettableTooltipClient {
   public:
     static constexpr int kHeight = 26;
 
@@ -31,6 +32,7 @@ class CollapsibleSectionHeader : public juce::Component {
         collapsedStates().try_emplace(stateKey_, startCollapsed);
         setTitle(text);
         setWantsKeyboardFocus(true);
+        setTooltip(tr("inspector.section.tooltip"));
     }
 
     void setText(const juce::String& text) {

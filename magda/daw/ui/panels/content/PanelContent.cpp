@@ -34,9 +34,9 @@ juce::String getContentTypeName(PanelContentType type) {
         case PanelContentType::DrumGridClipView:
             return tr("panels.drum_grid");
         case PanelContentType::ChordClipView:
-            return tr("panels.chord_editor");
+            return tr("panels.chord_clip");
         case PanelContentType::AutomationClipEditor:
-            return tr("panels.automation_editor");
+            return tr("panels.automation_clip");
         case PanelContentType::AudioClipProperties:
             return tr("panels.properties");
         case PanelContentType::Versions:

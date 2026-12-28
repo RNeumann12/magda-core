@@ -773,12 +773,12 @@ std::vector<std::string> PlanExecutor::prepare(const RenderPlan& plan, const Pla
                 continue;
             }
 
-            // A reading only an envelope has binds nothing on any other kind.
+            // A reading its kind does not have binds nothing.
             const bool named = key.kind == ParamKey::Kind::ModParam && key.index < 0;
             const auto modifier = named ? paramSides_[0].mods.indexOf(modifierOf(key)) : -1;
             if (modifier >= 0 &&
-                (key.index == kModifierOutput ||
-                 params->modifiers[static_cast<std::size_t>(modifier)].kind == ModKind::Adsr)) {
+                ModRuntime::hasReading(params->modifiers[static_cast<std::size_t>(modifier)],
+                                       key.index)) {
                 modTaps_.push_back(BoundValueTap{modifier, tap, key.index});
                 continue;
             }
@@ -1679,30 +1679,27 @@ void PlanExecutor::feedNoteTriggers(std::size_t op, const juce::MidiBuffer& midi
     if (auto* tap = midiTapForOp_[op]; tap != nullptr)
         tap->write(midi, block);
 
-    // The block's first note, settled before anything is fed. A cross-track listener takes one
-    // trigger for the block rather than one per note, at that note's sample.
-    int firstNoteOn = -1;
-    float firstVelocity = 1.0f;
-    for (const auto metadata : midi)
-        if (metadata.getMessage().isNoteOn()) {
-            firstNoteOn = metadata.samplePosition;
-            firstVelocity = metadata.getMessage().getFloatVelocity();
-            break;
-        }
-
     for (const auto index : modSourceForOp_[op]) {
+        const auto& modifier = table.modifiers[static_cast<std::size_t>(index)];
         if (mods.listensFor(index, table) != ModListen::Midi ||
-            !hearsNotesAt(table.modifiers[static_cast<std::size_t>(index)], plan_->ops[op].key))
+            !hearsNotesAt(modifier, plan_->ops[op].key))
             continue;
 
         // A modifier living somewhere else is following this track rather than
         // playing it. The note-counting path refuses it by design, so a trigger
         // is the only door it has, and there is no note-off half: the gate is
-        // left alone so the modifier runs its full cycle after a hit.
+        // left alone so the modifier runs its full cycle after a hit. It takes one trigger
+        // for the block, at the first note its source passes.
         if (mods.drivenFromElsewhere(index, table)) {
-            if (firstNoteOn >= 0)
-                mods.queueNote(index, table, block, firstNoteOn, ModNote::Trigger, -1,
-                               firstVelocity);
+            for (const auto metadata : midi) {
+                const auto message = metadata.getMessage();
+                if (!message.isNoteOn() || message.getNoteNumber() < modifier.triggerNoteLow ||
+                    message.getNoteNumber() > modifier.triggerNoteHigh)
+                    continue;
+                mods.queueNote(index, table, block, metadata.samplePosition, ModNote::Trigger, -1,
+                               message.getFloatVelocity());
+                break;
+            }
             continue;
         }
 
@@ -1865,20 +1862,6 @@ void PlanExecutor::clearUnboundValueTaps() {
         tap->clear();
 }
 
-float PlanExecutor::modifierReading(const ModRuntime& mods, const ParamTable& table,
-                                    const BoundValueTap& bound) {
-    if (bound.reading == kModifierOutput)
-        return mods.value(bound.index);
-
-    // A switched-off envelope stops advancing, so its state holds the stage it was left in.
-    const auto* state = mods.state(bound.index);
-    if (state == nullptr || !table.modifiers[static_cast<std::size_t>(bound.index)].enabled)
-        return 0.0f;
-
-    return bound.reading == kEnvelopeStage ? static_cast<float>(state->adsr.stage)
-                                           : state->adsr.value;
-}
-
 void PlanExecutor::publishValueTaps(const ParamTable& table, int only) {
     // The position the parameter opens the block at, clamped, which is the same
     // answer a link reading it as a source gets. A knob draws where the value
@@ -1897,7 +1880,7 @@ void PlanExecutor::publishValueTaps(const ParamTable& table, int only) {
     for (const auto& bound : modTaps_) {
         const auto side = sideIn(table.modifierSide, static_cast<std::size_t>(bound.index));
         if (only < 0 || side == only)
-            bound.tap->write(modifierReading(paramSides_[side].mods, table, bound));
+            bound.tap->write(paramSides_[side].mods.reading(bound.index, table, bound.reading));
     }
 }
 
