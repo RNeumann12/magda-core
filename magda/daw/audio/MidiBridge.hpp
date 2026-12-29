@@ -141,7 +141,7 @@ class MidiBridge : public juce::MidiInputCallback {
     /**
      * @brief Set where live MIDI goes under the magda engine, or clear it.
      *
-     * Clearing (nullptr) waits for any in-flight handleIncomingMidiMessage
+     * Replacing or clearing the current sink waits for any in-flight handleIncomingMidiMessage
      * call to drain, the way stopAllInputs waits on activeCallbacks_.
      */
     void setLiveSink(LiveMidiSink* sink);
@@ -373,6 +373,7 @@ class MidiBridge : public juce::MidiInputCallback {
 
   private:
     MidiBridge();
+    friend struct MidiBridgeHandoffTest;
 
     /// Stop all MIDI inputs and drain in-flight callbacks, so none races the teardown.
     void stopAllInputs();
@@ -431,6 +432,8 @@ class MidiBridge : public juce::MidiInputCallback {
     MidiEventQueue globalEventQueue_;
 
     // Shutdown guard: prevents CoreMIDI callbacks from accessing destroyed state
+    // seq_cst with activeCallbacks_, as liveSink_ is: the callback and the teardown each
+    // store, then load what the other stored (#3851).
     std::atomic<bool> isShuttingDown_{false};
     std::atomic<int> activeCallbacks_{0};
 

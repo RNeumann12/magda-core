@@ -136,6 +136,12 @@ vc_redist_ok:
         WriteRegStr HKCR "${ProjectClass}\DefaultIcon" "" "$INSTDIR\mgd_doc_icon.ico"
     ${EndIf}
 
+    ; magda:// links from the browser (#3849)
+    WriteRegStr HKCR "magda" "" "URL:MAGDA Link"
+    WriteRegStr HKCR "magda" "URL Protocol" ""
+    WriteRegStr HKCR "magda\DefaultIcon" "" "$INSTDIR\MAGDA.exe,0"
+    WriteRegStr HKCR "magda\shell\open\command" "" '"$INSTDIR\MAGDA.exe" "%1"'
+
     ; Notify shell of file association change
     System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, i 0, i 0)'
 SectionEnd
@@ -202,6 +208,10 @@ Section "un.MAGDA" SecUnProgram
         DeleteRegValue HKLM "${ProductRegistry}" "Install_Dir"
         DeleteRegValue HKLM "${ProductRegistry}" "PreviousMgdAssociation"
         DeleteRegKey /ifempty HKLM "${ProductRegistry}"
+    ${EndIf}
+    ReadRegStr $0 HKCR "magda\shell\open\command" ""
+    ${If} $0 == '"$INSTDIR\MAGDA.exe" "%1"'
+        DeleteRegKey HKCR "magda"
     ${EndIf}
     System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, i 0, i 0)'
 SectionEnd
