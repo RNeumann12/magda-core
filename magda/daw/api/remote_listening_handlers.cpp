@@ -95,12 +95,8 @@ juce::var placed(MagdaApi& api, const Region& region, double seconds) {
     put(result, "seconds", rounded(absolute, 3));
     if (region.onTimeline) {
         const double beat = beatAt(api, absolute);
-        const auto& info = api.project().getCurrentProjectInfo();
-        const auto perBar = std::max(0.25, info.beatsPerBar());
         put(result, "beat", rounded(beat, 3));
-        put(result, "bar",
-            formatBarAtBeat(api.project().tempoMap(), beat, perBar,
-                            std::max(1, info.timeSignatureDenominator)));
+        put(result, "bar", barsBeats(api, beat));
     }
     return result;
 }

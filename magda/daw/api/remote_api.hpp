@@ -17,6 +17,7 @@
 #include "../core/ClipTypes.hpp"
 #include "../core/ParameterInfo.hpp"
 #include "../core/TypeIds.hpp"
+#include "../project/ProjectInfo.hpp"
 #include "remote_scopes.hpp"
 
 namespace magda {
@@ -170,6 +171,8 @@ struct ProjectDto {
     double loopEndBeats = 0.0;
     bool dirty = false;
     bool hasSaveTarget = false;
+    /// After bar 1, in bar order (#3858).
+    std::vector<ProjectTimeSignatureChange> timeSignatureChanges;
 
     bool operator==(const ProjectDto&) const = default;
 };
@@ -613,8 +616,26 @@ struct TransportDto {
     bool recording = false;
     bool loopEnabled = false;
     double positionBeats = 0.0;
+    bool metronomeEnabled = false;
 
     bool operator==(const TransportDto&) const = default;
+};
+
+struct FocusedMacroDto {
+    int index = 0;
+    juce::String name;
+    double value = 0.0;
+
+    bool operator==(const FocusedMacroDto&) const = default;
+};
+
+/** The focused device or rack and its macro page; no macros when nothing is focused. */
+struct FocusedDto {
+    bool hasFocus = false;
+    juce::String name;
+    std::vector<FocusedMacroDto> macros;
+
+    bool operator==(const FocusedDto&) const = default;
 };
 
 struct SessionSceneDto {
@@ -983,6 +1004,7 @@ juce::var toJson(const DevicePresetDto& dto);
 juce::var toJson(const DeviceParameterDto& dto);
 juce::var toJson(const SelectionDto& dto);
 juce::var toJson(const TransportDto& dto);
+juce::var toJson(const FocusedDto& dto);
 juce::var toJson(const SessionSceneDto& dto);
 juce::var toJson(const SessionTrackDto& dto);
 juce::var toJson(const SessionClipLaunchSettingsDto& dto);
@@ -1086,6 +1108,7 @@ SelectionDto makeSelectionDto(MagdaApi& api);
 AutomationClipDto makeAutomationClipDto(const AutomationClipInfo& clip,
                                         const ParameterInfo& target);
 TransportDto makeTransportDto(MagdaApi& api);
+FocusedDto makeFocusedDto(MagdaApi& api);
 SessionDto makeSessionDto(MagdaApi& api);
 AutomationLaneDto makeAutomationLaneDto(const AutomationLaneInfo& lane);
 

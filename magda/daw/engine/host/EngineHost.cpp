@@ -31,6 +31,7 @@
 #include "../../audio/io/CallbackLoad.hpp"
 #include "../../audio/io/XrunLog.hpp"
 #include "../../audio/midi/RecordingPreview.hpp"
+#include "../../audio/monitor/CorrectionProfiles.hpp"
 #include "../../audio/plugin_manager/ExternalPluginState.hpp"
 #include "../../audio/plugins/DevicePatchCompiler.hpp"
 #include "../../audio/plugins/DeviceStateDocument.hpp"
@@ -40,6 +41,7 @@
 #include "../../audio/plugins/engine/EngineExternalDevice.hpp"
 #include "../../audio/plugins/engine/EngineMagdaDevice.hpp"
 #include "../../core/AddressedParameters.hpp"
+#include "../../core/AppPaths.hpp"
 #include "../../core/AutomationManager.hpp"
 #include "../../core/ChainWalk.hpp"
 #include "../../core/ClipCommands.hpp"
@@ -243,13 +245,6 @@ class TempoMapView final : public magda::TempoMap {
     }
     double bpmAt(double beat) const override {
         return map_.bpmAt(beat);
-    }
-    std::optional<BarPosition> barPositionAt(double beat) const override {
-        const auto position = map_.barsAndBeatsAt(beat);
-        return BarPosition{position.bar, position.beat, 4.0 / position.denominator};
-    }
-    std::optional<double> barStartBeat(int bar) const override {
-        return map_.barStartBeat(bar);
     }
     std::shared_ptr<const magda::TempoMap> snapshot() const override {
         return std::make_shared<TempoMapView>(std::make_shared<const engine::TempoMap>(map_));
@@ -455,6 +450,7 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
                                 private BindingRegistryListener,
                                 private SelectionManagerListener,
                                 private juce::ChangeListener,
+                                private daw::audio::monitor::CorrectionProfiles::Listener,
                                 public OfflineRenderHost,
                                 public LaunchHost,
                                 public InsertCaptureHost {
@@ -808,8 +804,11 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
         ClipManager::getInstance().addListener(this);
         MidiEventGenerators::getInstance().addChangeListener(this);
         ProjectManager::getInstance().addListener(this);
+        followTimeSignatureChanges();
         BindingRegistry::getInstance().addListener(this);
         SelectionManager::getInstance().addListener(this);
+        corrections_.setDirectory(paths::monitorCorrectionDir());
+        corrections_.addListener(this);
         devices_->addAudioCallback(this);
     }
 
@@ -824,6 +823,7 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
         devices_->removeAudioCallback(this);
         stopRecording(true, false);
         stopClockPorts(clockPorts_);
+        corrections_.removeListener(this);
         SelectionManager::getInstance().removeListener(this);
         BindingRegistry::getInstance().removeListener(this);
         ProjectManager::getInstance().removeListener(this);
@@ -944,6 +944,7 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
         if (session_ == nullptr || master == nullptr)
             return false;
         const auto started = juce::Time::getMillisecondCounterHiRes();
+        followMonitoredOutput();
 
         // Before the plan binds them, so an "all" route resolves to the inputs
         // this machine has now rather than to whichever of them has already
@@ -2265,6 +2266,7 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
         std::ranges::sort(devices);
         devices.erase(std::unique(devices.begin(), devices.end()), devices.end());
 
+        const auto startBeat = positionBeat ? *positionBeat : positionBeats();
         std::vector<TrackId> launched;
         {
             std::optional<double> due;
@@ -2272,14 +2274,14 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
                 const auto sync = session_->syncPoint();
                 due = wasPlaying.value_or(request_.playing)
                           ? sync.monotonicAt(*dueBeat)
-                          : sync.monotonicBeat + countInBeats() +
+                          : sync.monotonicBeat + countInBeats(startBeat) +
                                 (*dueBeat - positionBeat.value_or(0.0));
             } else if (wasPlaying.value_or(request_.playing)) {
                 const auto sync = session_->syncPoint();
                 const auto period = launchBeatsPerBar();
                 const auto boundary = std::floor(sync.beat / period + 1.0) * period;
                 due = sync.monotonicAt(boundary);
-            } else if (const auto countIn = countInBeats(); countIn > 0.0) {
+            } else if (const auto countIn = countInBeats(startBeat); countIn > 0.0) {
                 // The count-in holds the cursor but not the monotonic count, so
                 // it ends that many beats past where the count stands now.
                 due = session_->syncPoint().monotonicBeat + countIn;
@@ -2332,7 +2334,7 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
             publishRequest({.playing = true,
                             .locate = positionBeat.has_value(),
                             .positionBeat = positionBeat.value_or(0.0),
-                            .countInBeats = countInBeats()});
+                            .countInBeats = countInBeats(startBeat)});
     }
 
     /// When a take of another track's MIDI is settled: a publish has yet to make or drop its route.
@@ -2563,7 +2565,7 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
             publishRequest({.playing = true,
                             .locate = true,
                             .positionBeat = positionBeat,
-                            .countInBeats = countInBeats()});
+                            .countInBeats = countInBeats(positionBeat)});
         return true;
     }
 
@@ -2868,6 +2870,13 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
     /// Before the first publish reads the loaded model.
     void projectOpened(const ProjectInfo&) override {
         unfreezeTracksWithoutFiles();
+        followTimeSignatureChanges();
+    }
+    void projectClosed() override {
+        followTimeSignatureChanges();
+    }
+    void projectPropertiesChanged() override {
+        followTimeSignatureChanges();
     }
 
     /// What live playback compiles: the model, with each frozen track playing its file, or only
@@ -3049,17 +3058,24 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
         return static_cast<double>(numerator_) * 4.0 / static_cast<double>(denominator_);
     }
 
-    /// The count-in in the clock's quarter-note beats. A beat of the count is
-    /// the signature's, so 6/8 counts in eighths.
-    double countInBeats() const {
-        const auto beat = 4.0 / static_cast<double>(denominator_);
+    /// The count-in to @p startBeat in the clock's quarter-note beats. It runs over the bars
+    /// before the start, so it counts in their signature: 6/8 counts in eighths.
+    double countInBeats(double startBeat) const {
+        constexpr double kInside = 1.0e-6;
+        const auto before = map_.barsAndBeatsAt(startBeat - kInside);
+        const auto bar = beatsPerBar(before.numerator, before.denominator);
+        const auto beat = signatureBeatLength(before.denominator);
         switch (countInMode_) {
             case 1:
-                return launchBeatsPerBar();
-            case 2:
-                return 2.0 * launchBeatsPerBar();
-            case 3:
-                return 2.0 * beat;
+                return bar;
+            case 2: {
+                const auto first = map_.barsAndBeatsAt(startBeat - bar - kInside);
+                return bar + beatsPerBar(first.numerator, first.denominator);
+            }
+            case 3: {
+                const auto first = map_.barsAndBeatsAt(startBeat - beat - kInside);
+                return beat + signatureBeatLength(first.denominator);
+            }
             case 4:
                 return beat;
             default:
@@ -3256,6 +3272,8 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
             refreshHardwareOutputMap();
         if (outputsMoved)
             plan_.store(true, std::memory_order_relaxed);
+        // Another interface can have the same channels, and still be other monitors.
+        followMonitoredOutput();
         const auto inputsRefreshed =
             hardwareInputsStale_.exchange(false, std::memory_order_acq_rel);
         const auto inputsMoved = inputsRefreshed && refreshHardwareInputMap();
@@ -3744,6 +3762,34 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
 
     // ===== The device =====
 
+    /// Tells the monitor corrections which device and channels the master plays to (#3831).
+    void followMonitoredOutput() {
+        daw::audio::monitor::MonitorOutput output;
+        auto* device = devices_ != nullptr ? devices_->getCurrentAudioDevice() : nullptr;
+        const auto* master = TrackManager::getInstance().getTrack(MASTER_TRACK_ID);
+        if (device != nullptr && master != nullptr) {
+            output.device = devices_->getAudioDeviceSetup().outputDeviceName;
+            if (output.device.isEmpty())
+                output.device = device->getName();
+            const auto route = engine::openMasterOutput(*master, hardwareOutputs_)
+                                   .value_or(engine::HardwareOutputRoute{});
+            const auto active = device->getActiveOutputChannels();
+            // Routes count the open channels; a profile names the interface's own.
+            for (auto physical = 0, packed = 0; physical <= active.getHighestBit(); ++physical)
+                if (active[physical]) {
+                    if (packed == route.leftChannel || packed == route.rightChannel)
+                        output.channels.push_back(physical);
+                    ++packed;
+                }
+        }
+        corrections_.setCurrentOutput(std::move(output));
+    }
+
+    /// A correction's latency is the master's, which only a plan carries.
+    void monitorCorrectionChanged() override {
+        wantPlan();
+    }
+
     bool refreshHardwareOutputMap() {
         juce::BigInteger active;
         if (devices_ != nullptr)
@@ -3839,7 +3885,8 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
         const auto enabled = hardwareInputProvider_
                                  ? std::optional<juce::BigInteger>(catalog.enabledChannels)
                                  : std::nullopt;
-        auto resolved = resolveHardwareInputs(enabled, catalog.namesByChannel, active);
+        auto resolved =
+            resolveHardwareInputs(enabled, catalog.namesByChannel, active, catalog.monoChannels);
 
         const auto changed = resolved != hardwareInputs_;
         hardwareInputs_ = std::move(resolved);
@@ -4088,12 +4135,9 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
 
     /** @brief Bake the map again, after anything it is baked from moves. */
     void refreshTempoMap() {
-        auto tempos = laneFollowed_ ? laneChanges_ : std::vector<engine::TempoChange>{};
-        if (tempos.empty())
-            tempos.push_back({0.0, bpm_ * tempoNudge_});
-        std::vector<engine::TimeSignatureChange> meters{{0.0, numerator_, denominator_}};
-        meters.insert(meters.end(), meterChanges_.begin(), meterChanges_.end());
-        map_ = engine::TempoMap(std::move(tempos), std::move(meters));
+        map_ = tempoMapFor(laneFollowed_ ? laneChanges_ : std::vector<engine::TempoChange>{},
+                           bpm_ * tempoNudge_,
+                           timeSignaturesFor(numerator_, denominator_, signatureChanges_));
         phaseQuantum_.store(numerator_ * 4.0 / denominator_, std::memory_order_relaxed);
     }
 
@@ -4114,6 +4158,33 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
         publishClips();
         if (resume)
             resumeRecording();
+    }
+
+    /** @brief Follow the project's time signature changes (#3858). */
+    void followTimeSignatureChanges() {
+        const auto& changes =
+            ProjectManager::getInstance().getCurrentProjectInfo().timeSignatureChanges;
+        if (changes == signatureChanges_)
+            return;
+
+        const auto resume = arrangementRecording_;
+        stopRecording();
+        signatureChanges_ = changes;
+        signaturesMoved();
+        if (resume)
+            resumeRecording();
+    }
+
+    /** @brief Bake and publish the bar grid again, after a signature in it changed. */
+    void signaturesMoved() {
+        refreshTempoMap();
+        publishTransport();
+        // A clip's time bend cycles by the bar it starts in. Asked for rather than published here:
+        // a project that is opening has no plan for its tracks yet.
+        wantClips();
+        // It hears of a project change before this host does.
+        if (araTracks_ != nullptr)
+            araTracks_->tempoMapChanged();
     }
 
     std::vector<std::string> resolveValues(const engine::RenderPlan& plan,
@@ -4687,6 +4758,8 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
     juce::AudioBuffer<float> masterScratch_;
     EngineHost::HardwareChannelProvider hardwareOutputProvider_;
     std::map<std::string, engine::HardwareOutputRoute> hardwareOutputs_;
+    daw::audio::monitor::CorrectionProfiles& corrections_ =
+        daw::audio::monitor::CorrectionProfiles::getInstance();
     std::map<std::string, engine::HardwareOutputRoute> publishedHardwareOutputs_;
     int hardwareOutputChannels_ = kChannels;
     std::atomic<bool> hardwareOutputsStale_{true};
@@ -4782,7 +4855,8 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
     double tempoNudge_ = 1.0;
     int numerator_ = 4;
     int denominator_ = 4;
-    std::vector<engine::TimeSignatureChange> meterChanges_;
+    /// The project's changes after bar 1.
+    std::vector<ProjectTimeSignatureChange> signatureChanges_;
     int countInMode_ = 0;
 
     /// The three above, baked. Cached rather than rebuilt per read: everything
@@ -5319,8 +5393,7 @@ void EngineHost::setTimeSignature(int numerator, int denominator) {
     impl_->stopRecording();
     impl_->numerator_ = numerator;
     impl_->denominator_ = denominator;
-    impl_->refreshTempoMap();
-    impl_->publishTransport();
+    impl_->signaturesMoved();
     if (resumeRecording) {
         impl_->resumeRecording();
     }
@@ -5329,26 +5402,6 @@ void EngineHost::setTimeSignature(int numerator, int denominator) {
 void EngineHost::getTimeSignature(int& numerator, int& denominator) const {
     numerator = impl_->numerator_;
     denominator = impl_->denominator_;
-}
-
-void EngineHost::setMeterChanges(const std::vector<ProjectMeterChange>& changes) {
-    const auto equal = [](const auto& a, const auto& b) {
-        return a.startBeat == b.startBeat && a.numerator == b.numerator &&
-               a.denominator == b.denominator;
-    };
-    if (std::ranges::equal(impl_->meterChanges_, changes, equal))
-        return;
-    const auto resumeRecording = impl_->arrangementRecording_;
-    impl_->stopRecording();
-    impl_->meterChanges_.clear();
-    impl_->meterChanges_.reserve(changes.size());
-    for (const auto& change : changes)
-        impl_->meterChanges_.push_back({change.startBeat, change.numerator, change.denominator});
-    impl_->refreshTempoMap();
-    impl_->publishTransport();
-    impl_->publishClips();
-    if (resumeRecording)
-        impl_->resumeRecording();
 }
 
 bool EngineHost::realtimeRefused() const {

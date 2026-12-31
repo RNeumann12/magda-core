@@ -38,6 +38,9 @@ target_sources(magda_daw PRIVATE
     ModulatorEngine.cpp
     ClipManager.cpp
     MidiEventGenerators.cpp
+    ArticulationSet.cpp
+    ClipArticulations.cpp
+    NamedDeviceStates.cpp
     ExtensionLaneEdits.cpp
     AutomationStateCapture.cpp
     ClipStateCapture.cpp
@@ -142,6 +145,10 @@ target_sources(magda_daw PRIVATE
     ClipInfo.hpp
     GeneratedMidiEvent.hpp
     MidiEventGenerators.hpp
+    ArticulationSet.hpp
+    ClipArticulations.hpp
+    NamedDeviceStates.hpp
+    StateSelectMessage.hpp
     ExtensionLaneEdits.hpp
     ClipBatchEdit.hpp
     ClipManager.hpp

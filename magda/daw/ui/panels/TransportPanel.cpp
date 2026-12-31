@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "../../audio/midi/QwertyMidiKeyboard.hpp"
+#include "../components/automation/AutomationMenu.hpp"
 #include "../components/common/GridDivisionMenu.hpp"
 #include "../components/common/QwertyKeyboardPopup.hpp"
 #include "../layout/LayoutConfig.hpp"
@@ -17,7 +18,6 @@
 #include "InfoLine.hpp"
 #include "TransportTextWidths.hpp"
 #include "core/StringTable.hpp"
-#include "core/TempoMap.hpp"
 #include "core/TempoUtils.hpp"
 #include "ui/windows/CommandIDs.hpp"
 
@@ -53,8 +53,8 @@ std::unique_ptr<juce::Drawable> overflowIcon(const TransportButton& button) {
 // The punch range, edited from a right-click on either punch toggle.
 class PunchRangePopup final : public juce::Component {
   public:
-    PunchRangePopup(double startBeats, double endBeats, int numerator, int denominator,
-                    const TempoMap* map, int boxWidth, std::function<void(double, double)> onEdit)
+    PunchRangePopup(double startBeats, double endBeats, const TimeSignatureMap& signatures,
+                    int boxWidth, std::function<void(double, double)> onEdit)
         : onEdit_(std::move(onEdit)) {
         const auto colour = ActiveTheme::getColour(ActiveTheme::ACCENT_MODULATION);
         for (auto* label : {&start_, &end_}) {
@@ -64,8 +64,7 @@ class PunchRangePopup final : public juce::Component {
             label->setDrawBackground(false);
             label->setPacked(true);
             label->setFontSize(transport::kRowTimecodeFontSize);
-            label->setTimeSignature(numerator, denominator);
-            label->setTempoMap(map);
+            label->setTimeSignatures(signatures);
             label->setTextColour(colour);
             label->onValueChange = [this]() { onEdit_(start_.getValue(), end_.getValue()); };
             addAndMakeVisible(*label);
@@ -175,6 +174,7 @@ TransportPanel::TransportPanel() {
         {nextButton.get(), CommandIDs::goToEnd},
         {metronomeButton.get(), CommandIDs::toggleMetronome},
         {captureButton.get(), CommandIDs::captureRecentAudio},
+        {aiConsoleButton.get(), CommandIDs::toggleAIConsole},
     };
     for (const auto& [button, commandId] : commandButtons)
         if (button != nullptr)
@@ -189,7 +189,10 @@ TransportPanel::~TransportPanel() {
 }
 
 void TransportPanel::toggleMetronome() {
-    const bool enabled = !metronomeButton->isActive();
+    setMetronomeEnabled(!metronomeButton->isActive());
+}
+
+void TransportPanel::setMetronomeEnabled(bool enabled) {
     metronomeButton->setActive(enabled);
     if (onMetronomeToggle)
         onMetronomeToggle(enabled);
@@ -278,6 +281,18 @@ void TransportPanel::paintFrame(juce::Graphics& g, juce::Rectangle<int> area) co
     g.fillRoundedRectangle(bounds, 4.0f);
     g.setColour(ActiveTheme::getColour(ActiveTheme::TRANSPORT_WELL_BORDER));
     g.drawRoundedRectangle(bounds.reduced(0.5f), 4.0f, 1.0f);
+}
+
+// The tile the other transport buttons carry in their artwork, a 56-unit square.
+void TransportPanel::paintPunchTile(juce::Graphics& g) const {
+    if (layout_.punchFrame.isEmpty())
+        return;
+    const auto unit = static_cast<float>(layout_.punchFrame.getWidth()) / 56.0f;
+    const auto tile = layout_.punchFrame.toFloat().reduced(0.5f * unit);
+    g.setColour(ActiveTheme::getColour(ActiveTheme::TRANSPORT_TILE));
+    g.fillRoundedRectangle(tile, 11.5f * unit);
+    g.setColour(ActiveTheme::getColour(ActiveTheme::TRANSPORT_WELL_BORDER));
+    g.drawRoundedRectangle(tile, 11.5f * unit, unit);
 }
 
 void TransportPanel::setMemoryMeter(const RecentCaptureMeter& meter) {
@@ -444,9 +459,10 @@ void TransportPanel::paintCpuDeadline(juce::Graphics& g, juce::Rectangle<float> 
 void TransportPanel::paint(juce::Graphics& g) {
     g.fillAll(ActiveTheme::getColour(ActiveTheme::TRANSPORT_BACKGROUND));
     const auto& l = layout_;
-    for (const auto& frame : {l.punchFrame, l.tempoFrame, l.cursorFrame, l.selectionFrame,
-                              l.loopFrame, l.gridFrame, l.memoryFrame})
+    for (const auto& frame :
+         {l.tempoFrame, l.cursorFrame, l.selectionFrame, l.loopFrame, l.gridFrame, l.memoryFrame})
         paintFrame(g, frame);
+    paintPunchTile(g);
 
     if (!l.clock.isEmpty()) {
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
@@ -483,10 +499,10 @@ void TransportPanel::resized() {
         extensionSlots.push_back(registered != nullptr ? registered->slot
                                                        : TransportSlot::BeforeMemory);
     }
-    layout_ =
-        transport::compute(getWidth(), getHeight(),
-                           transport::measureTextWidths(timecodeBarDigits_, timecodeBeatLimit_),
-                           LayoutConfig::getInstance().densityScale, extensionSlots);
+    layout_ = transport::compute(
+        getWidth(), getHeight(),
+        transport::measureTextWidths(timecodeBarDigits_, mostBeatsPerBar()),
+        LayoutConfig::getInstance().densityScale, extensionSlots, aiConsoleAvailable_);
     const auto& l = layout_;
 
     // Visibility first: a dropped section keeps the empty rectangle the layout
@@ -494,8 +510,7 @@ void TransportPanel::resized() {
     homeButton->setVisible(l.navVisible);
     prevButton->setVisible(l.navVisible);
     nextButton->setVisible(l.navVisible);
-    loopButton->setVisible(l.loopBackVisible);
-    backToArrangementButton->setVisible(l.loopBackVisible);
+    loopButton->setVisible(l.loopVisible);
     punchInButton->setVisible(l.punchVisible);
     punchOutButton->setVisible(l.punchVisible);
     gridDivisionButton->setVisible(l.gridVisible);
@@ -518,7 +533,6 @@ void TransportPanel::resized() {
     recordButton->setBounds(l.record);
     automationWriteButton->setBounds(l.automationWrite);
     loopButton->setBounds(l.loop);
-    backToArrangementButton->setBounds(l.backToArrangement);
 
     punchInButton->setBounds(l.punchIn);
     punchOutButton->setBounds(l.punchOut);
@@ -540,6 +554,9 @@ void TransportPanel::resized() {
     loopStartLabel->setBounds(l.loopStart);
     loopEndLabel->setBounds(l.loopEnd);
 
+    aiConsoleButton->setVisible(!l.aiConsole.isEmpty());
+    fitTileButton(*aiConsoleButton, l.aiConsole);
+
     gridDivisionButton->setBounds(l.gridDivision);
     autoGridButton->setBounds(l.autoGrid);
     snapButton->setBounds(l.snap);
@@ -556,12 +573,24 @@ void TransportPanel::resized() {
         auto& button = *extensionButtons_[i].button;
         const auto bounds = i < l.extensions.size() ? l.extensions[i] : juce::Rectangle<int>();
         button.setVisible(!bounds.isEmpty());
-        button.setBounds(bounds);
-        // The tile and glyph proportions of the built-in 56 px transport icons.
-        button.setCornerRadius(static_cast<float>(bounds.getWidth()) * 12.0f / 56.0f);
-        button.setIconPadding(static_cast<float>(bounds.getWidth()) * 0.25f);
+        fitTileButton(button, bounds);
     }
+    updateBackToArrangement();
     repaint();
+}
+
+void TransportPanel::fitTileButton(SvgButton& button, juce::Rectangle<int> bounds) {
+    button.setBounds(bounds);
+    // The tile and glyph proportions of the built-in 56 px transport icons.
+    button.setCornerRadius(static_cast<float>(bounds.getWidth()) * 12.0f / 56.0f);
+    button.setIconPadding(static_cast<float>(bounds.getWidth()) * 0.25f);
+}
+
+void TransportPanel::updateBackToArrangement() {
+    const auto& bounds = layout_.backToArrangement;
+    backToArrangementButton->setBounds(bounds);
+    backToArrangementButton->setVisible(anyTrackInSession_ && !bounds.isEmpty());
+    backToArrangementButton->toFront(false);
 }
 
 // Once the ends collapse, the starts' tooltips carry them.
@@ -611,9 +640,12 @@ void TransportPanel::showOverflowMenu() {
         extensionIds.add(source.id);
     }
 
-    if (!layout_.loopBackVisible) {
+    if (!layout_.loopVisible) {
         menu.addSeparator();
         menu.addItem(IdLoop, "Loop", true, isLooping);
+    }
+    if (anyTrackInSession_ && layout_.backToArrangement.isEmpty()) {
+        menu.addSeparator();
         menu.addItem(IdBackToArr, "Back to Arrangement");
     }
     if (!layout_.punchVisible) {
@@ -712,13 +744,7 @@ void TransportPanel::syncExtensionButtons() {
             entry.button =
                 std::make_unique<SvgButton>(source.id, icon.toRawUTF8(), icon.getNumBytesAsUTF8());
             auto& button = *entry.button;
-            button.setNormalColor(ActiveTheme::TEXT_SECONDARY);
-            button.setHoverColor(ActiveTheme::TEXT_PRIMARY);
-            button.setPressedColor(ActiveTheme::ACCENT_PRIMARY);
-            button.setNormalBackgroundColor(ActiveTheme::TRANSPORT_TILE);
-            button.setHoverBackgroundColor(ActiveTheme::TRANSPORT_TILE);
-            button.setBorderColor(ActiveTheme::TRANSPORT_WELL_BORDER);
-            button.setBorderThickness(1.0f);
+            styleTileButton(button);
             button.onClick = [this, id = source.id] {
                 const auto* registered = TransportExtensions::getInstance().find(id);
                 for (const auto& placed : extensionButtons_)
@@ -735,6 +761,16 @@ void TransportPanel::syncExtensionButtons() {
             removeChildComponent(dropped.button.get());
     extensionButtons_ = std::move(next);
     resized();
+}
+
+void TransportPanel::styleTileButton(SvgButton& button) {
+    button.setNormalColor(ActiveTheme::TEXT_SECONDARY);
+    button.setHoverColor(ActiveTheme::TEXT_PRIMARY);
+    button.setPressedColor(ActiveTheme::ACCENT_PRIMARY);
+    button.setNormalBackgroundColor(ActiveTheme::TRANSPORT_TILE);
+    button.setHoverBackgroundColor(ActiveTheme::TRANSPORT_TILE);
+    button.setBorderColor(ActiveTheme::TRANSPORT_WELL_BORDER);
+    button.setBorderThickness(1.0f);
 }
 
 void TransportPanel::changeListenerCallback(juce::ChangeBroadcaster*) {
@@ -909,7 +945,22 @@ void TransportPanel::setupTransportButtons() {
         if (onBackToArrangement)
             onBackToArrangement();
     };
-    addAndMakeVisible(*backToArrangementButton);
+    backToArrangementButton->setActive(true);
+    backToArrangementButton->setTooltip(tr("transport.back_to_arrangement.tooltip"));
+    addChildComponent(*backToArrangementButton);
+
+    aiConsoleButton = std::make_unique<SvgButton>("AIConsole", BinaryData::aisounddesigner_svg,
+                                                  BinaryData::aisounddesigner_svgSize);
+    styleTileButton(*aiConsoleButton);
+    aiConsoleButton->setTintedChip(ActiveTheme::ACCENT_INFO);
+    aiConsoleButton->setStateColourReplacement(juce::Colour(0xFFB3B3B3), ActiveTheme::ICON_NEUTRAL,
+                                               ActiveTheme::ACCENT_INFO);
+    aiConsoleButton->setTooltip(tr("transport.ai_console.tooltip"));
+    aiConsoleButton->onClick = [this]() {
+        if (onAIConsole)
+            onAIConsole();
+    };
+    addAndMakeVisible(*aiConsoleButton);
 
     // QWERTY MIDI keyboard toggle
     qwertyKeyboardButton = std::make_unique<SvgButton>(
@@ -957,10 +1008,10 @@ void TransportPanel::setupTransportButtons() {
 
 void TransportPanel::showPunchRangePopup() {
     const auto boxWidth =
-        transport::measureTextWidths(timecodeBarDigits_, timecodeBeatLimit_).timecodeBox;
+        transport::measureTextWidths(timecodeBarDigits_, mostBeatsPerBar()).timecodeBox;
     auto popup = std::make_unique<PunchRangePopup>(
-        juce::jmax(0.0, cachedPunchStart), juce::jmax(0.0, cachedPunchEnd), timeSignatureNumerator,
-        timeSignatureDenominator, tempoMap_, boxWidth, [this](double startBeats, double endBeats) {
+        juce::jmax(0.0, cachedPunchStart), juce::jmax(0.0, cachedPunchEnd), timeSignatures_,
+        boxWidth, [this](double startBeats, double endBeats) {
             if (onPunchRegionEdit)
                 onPunchRegionEdit(startBeats, endBeats);
         });
@@ -1078,6 +1129,10 @@ void TransportPanel::setupTempoAndQuantize() {
     // Tint the readout purple while a tempo lane is active, matching the volume
     // / pan controls (the label self-subscribes to AutomationManager).
     tempoLabel->setAutomationTarget(ControlTarget::tempo());
+    tempoLabel->onRightClick = [this]() {
+        automationLaneMenu(ControlTarget::tempo())
+            .showMenuAsync(juce::PopupMenu::Options().withTargetComponent(tempoLabel.get()));
+    };
     addAndMakeVisible(*tempoLabel);
 
     // Time signature — numerator / denominator draggable labels
@@ -1343,8 +1398,10 @@ void TransportPanel::styleTransportButton(SvgButton& button, ColourRole accentRo
 
     // Transport SVGs are geometry templates. Their stable source keys are
     // replaced at paint time; no active colour is stored in a second asset.
+    // A glyph that takes the accent itself keeps its tile neutral, or it would vanish into it.
+    const auto activeTileRole = activeGlyphUsesAccent ? ActiveTheme::TRANSPORT_TILE : accentRole;
     button.setStateColourReplacement(juce::Colour(0xFF1A1A1A), ActiveTheme::TRANSPORT_TILE,
-                                     accentRole);
+                                     activeTileRole);
     button.setStateColourReplacement(juce::Colour(0xFF444444), ActiveTheme::TRANSPORT_WELL_BORDER,
                                      accentRole);
     const auto activeGlyphRole = activeGlyphUsesAccent ? accentRole : ActiveTheme::TEXT_BRIGHT;
@@ -1460,18 +1517,15 @@ void TransportPanel::setPunchRegion(double startBeats, double endBeats, bool pun
     refitTimecodes();
 }
 
-void TransportPanel::setTempoMap(const TempoMap* map) {
-    tempoMap_ = map;
-    for (auto* label :
-         {playheadPositionLabel.get(), editCursorLabel.get(), selectionStartLabel.get(),
-          selectionEndLabel.get(), loopStartLabel.get(), loopEndLabel.get()})
-        label->setTempoMap(map);
-    setTimeSignature(timeSignatureNumerator, timeSignatureDenominator);
+int TransportPanel::mostBeatsPerBar() const {
+    return std::ranges::max(timeSignatures_.sections(), {}, &TimeSignatureSection::numerator)
+        .numerator;
 }
 
-void TransportPanel::setTimeSignature(int numerator, int denominator) {
-    timeSignatureNumerator = clampTimeSignatureValue(numerator);
-    timeSignatureDenominator = clampTimeSignatureValue(denominator);
+void TransportPanel::setTimeSignatures(const TimeSignatureMap& signatures) {
+    timeSignatures_ = signatures;
+    timeSignatureNumerator = signatures.sections().front().numerator;
+    timeSignatureDenominator = signatures.sections().front().denominator;
 
     // Update time signature display
     timeSigNumeratorLabel->setValue(static_cast<double>(timeSignatureNumerator),
@@ -1482,7 +1536,7 @@ void TransportPanel::setTimeSignature(int numerator, int denominator) {
     for (auto* label :
          {playheadPositionLabel.get(), editCursorLabel.get(), selectionStartLabel.get(),
           selectionEndLabel.get(), loopStartLabel.get(), loopEndLabel.get()})
-        label->setTimeSignature(timeSignatureNumerator, timeSignatureDenominator);
+        label->setTimeSignatures(timeSignatures_);
 
     // Refresh all displays with new time signature
     setPlayheadPosition(cachedPlayheadBeats, cachedPlayheadSeconds);
@@ -1575,32 +1629,32 @@ void TransportPanel::setSnapEnabled(bool enabled) {
 }
 
 void TransportPanel::refitTimecodes() {
-    const auto positions = {playheadPositionLabel->getValue(), editCursorLabel->getValue(),
-                            juce::jmax(0.0, cachedPunchStart), juce::jmax(0.0, cachedPunchEnd),
-                            selectionStartLabel->getValue(),   selectionEndLabel->getValue(),
-                            loopStartLabel->getValue(),        loopEndLabel->getValue()};
-    int digits =
-        transport::timecodeBarDigits(positions, timeSignatureNumerator, timeSignatureDenominator);
-    // With meter changes the bars and the widest beat number come from the tempo map.
-    int beatLimit = timeSignatureNumerator;
-    if (tempoMap_) {
-        for (const double beat : positions) {
-            if (const auto position = tempoMap_->barPositionAt(beat)) {
-                digits = std::max(digits, juce::String(position->bar + 1).length());
-                if (position->beatInBar >= 9.0)
-                    beatLimit = std::max(beatLimit, 10);
-            }
-        }
-    }
-    if (digits == timecodeBarDigits_ && beatLimit == timecodeBeatLimit_)
+    const int digits = transport::timecodeBarDigits(
+        {playheadPositionLabel->getValue(), editCursorLabel->getValue(),
+         juce::jmax(0.0, cachedPunchStart), juce::jmax(0.0, cachedPunchEnd),
+         selectionStartLabel->getValue(), selectionEndLabel->getValue(), loopStartLabel->getValue(),
+         loopEndLabel->getValue()},
+        timeSignatures_);
+    if (digits == timecodeBarDigits_)
         return;
     timecodeBarDigits_ = digits;
-    timecodeBeatLimit_ = beatLimit;
     resized();
 }
 
 void TransportPanel::setAnyTrackInSessionMode(bool anyInSession) {
-    backToArrangementButton->setActive(anyInSession);
+    anyTrackInSession_ = anyInSession;
+    updateBackToArrangement();
+}
+
+void TransportPanel::setAIConsoleAvailable(bool available) {
+    if (aiConsoleAvailable_ == available)
+        return;
+    aiConsoleAvailable_ = available;
+    resized();
+}
+
+void TransportPanel::setAIConsoleOpen(bool open) {
+    aiConsoleButton->setActive(open);
 }
 
 void TransportPanel::lookAndFeelChanged() {

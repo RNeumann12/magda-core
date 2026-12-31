@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <ranges>
+#include <utility>
 
 #include "../../core/ClipManager.hpp"
 #include "../../core/GridDivision.hpp"
@@ -616,9 +617,9 @@ TimelineController::ChangeFlags TimelineController::handleEvent(const SetLoopEna
         return ChangeFlags::None;
     }
 
-    const double defaultDurationBeats = juce::jmax(minLoopBeats, state.tempo.beatsPerBar());
     double start =
         juce::jlimit(0.0, state.timelineLengthBeats, state.playhead.getCurrentPositionBeats());
+    const double defaultDurationBeats = juce::jmax(minLoopBeats, state.tempo.barLengthAt(start));
     double end = juce::jmin(state.timelineLengthBeats, start + defaultDurationBeats);
     if (end - start < minLoopBeats) {
         end = juce::jlimit(minLoopBeats, state.timelineLengthBeats, end);
@@ -886,7 +887,33 @@ TimelineController::ChangeFlags TimelineController::handleEvent(const SetTimeSig
         listener->onTimeSignatureChanged(num, den);
     }
 
-    return ChangeFlags::Tempo;
+    return ChangeFlags::Tempo | refitTimelineLength();
+}
+
+TimelineController::ChangeFlags TimelineController::handleEvent(
+    const SetTimeSignatureChangesEvent& e) {
+    auto changes = normalizedTimeSignatureChanges(e.changes);
+    // The engine follows the project itself.
+    ProjectManager::getInstance().setTimeSignatureChanges(changes);
+    // An edit from elsewhere ends a drag, even one that leaves what the drag was showing.
+    const bool wasMoving = std::exchange(state.tempo.movingChangeBar, 0) != 0;
+    if (changes == state.tempo.timeSignatureChanges)
+        return wasMoving ? ChangeFlags::Tempo : ChangeFlags::None;
+
+    state.tempo.timeSignatureChanges = std::move(changes);
+    return ChangeFlags::Tempo | refitTimelineLength();
+}
+
+TimelineController::ChangeFlags TimelineController::handleEvent(
+    const PreviewTimeSignatureChangesEvent& e) {
+    auto changes = normalizedTimeSignatureChanges(e.changes);
+    const bool moved = changes != state.tempo.timeSignatureChanges;
+    if (!moved && e.movingBar == state.tempo.movingChangeBar)
+        return ChangeFlags::None;
+
+    state.tempo.timeSignatureChanges = std::move(changes);
+    state.tempo.movingChangeBar = e.movingBar;
+    return moved ? ChangeFlags::Tempo | refitTimelineLength() : ChangeFlags::Tempo;
 }
 
 // ===== Display Event Handlers =====
@@ -1201,8 +1228,7 @@ TimelineController::ChangeFlags TimelineController::handleEvent(
         return ChangeFlags::None;
     }
 
-    state.timelineLengthBeats = newLengthBeats;
-    state.timelineLength = state.beatsToSeconds(newLengthBeats);
+    setTimelineLength(newLengthBeats);
 
     // Clamp playhead positions to new length
     const double timelineLengthBeats = state.timelineLengthBeats;
@@ -1254,28 +1280,39 @@ TimelineController::ChangeFlags TimelineController::handleEvent(
 
 // ===== Project Restore =====
 
-void TimelineController::restoreProjectState(double tempo, int timeSigNum, int timeSigDen,
-                                             bool loopEnabled, double loopStartBeats,
-                                             double loopEndBeats,
-                                             const std::vector<ProjectTimelineMarker>& markers,
-                                             int timelineLengthBars) {
+void TimelineController::setTimelineLength(double newLengthBeats) {
+    state.timelineLengthBeats = newLengthBeats;
+    state.timelineLength = state.beatsToSeconds(newLengthBeats);
+}
+
+TimelineController::ChangeFlags TimelineController::refitTimelineLength() {
+    const int lengthBars = ProjectManager::getInstance().getCurrentProjectInfo().timelineLengthBars;
+    setTimelineLength(state.tempo.timeSignatures().barStart(juce::jmax(1, lengthBars)));
+    state.zoom.horizontalZoom = clampZoom(state.zoom.horizontalZoom);
+    clampScrollPosition();
+    return ChangeFlags::Timeline | ChangeFlags::Zoom | ChangeFlags::Scroll;
+}
+
+void TimelineController::restoreProjectState(const ProjectInfo& info) {
     // Unconditionally set state — no early returns
-    state.tempo.bpm = clampBpm(tempo);
-    state.tempo.timeSignatureNumerator = clampTimeSignatureValue(timeSigNum);
-    state.tempo.timeSignatureDenominator = clampTimeSignatureValue(timeSigDen);
+    state.tempo.bpm = clampBpm(info.tempo);
+    state.tempo.timeSignatureNumerator = clampTimeSignatureValue(info.timeSignatureNumerator);
+    state.tempo.timeSignatureDenominator = clampTimeSignatureValue(info.timeSignatureDenominator);
+    state.tempo.timeSignatureChanges = info.timeSignatureChanges;
+    state.tempo.movingChangeBar = 0;
 
     // A missing legacy field is seeded by deserialization. An explicitly
     // invalid value uses a neutral schema default, never the outgoing project.
-    const int lengthBars = timelineLengthBars > 0 ? timelineLengthBars : kDefaultTimelineLengthBars;
-    state.timelineLengthBeats = lengthBars * state.tempo.beatsPerBar();
-    state.timelineLength = state.tempo.barsToTime(lengthBars);
+    const int lengthBars =
+        info.timelineLengthBars > 0 ? info.timelineLengthBars : kDefaultTimelineLengthBars;
+    setTimelineLength(state.tempo.timeSignatures().barStart(lengthBars));
 
     // Loop: beats are authoritative, derive seconds from BPM
-    state.loop.enabled = loopEnabled;
+    state.loop.enabled = info.loopEnabled;
 
-    if (loopEndBeats - loopStartBeats >= 0.01) {
-        state.loop.setFromBeats(loopStartBeats, loopEndBeats, state.tempo.bpm);
-        state.loop.enabled = loopEnabled;
+    if (info.loopEndBeats - info.loopStartBeats >= 0.01) {
+        state.loop.setFromBeats(info.loopStartBeats, info.loopEndBeats, state.tempo.bpm);
+        state.loop.enabled = info.loopEnabled;
     } else {
         state.loop.clear();
     }
@@ -1283,7 +1320,7 @@ void TimelineController::restoreProjectState(double tempo, int timeSigNum, int t
     state.markers.clear();
     state.selectedMarkerId = 0;
     state.nextMarkerId = 1;
-    for (const auto& projectMarker : markers) {
+    for (const auto& projectMarker : info.markers) {
         if (projectMarker.id <= 0)
             continue;
 
@@ -1312,7 +1349,8 @@ void TimelineController::restoreProjectState(double tempo, int timeSigNum, int t
     }
 
     // Notify UI listeners
-    notifyListeners(ChangeFlags::Tempo | ChangeFlags::Loop | ChangeFlags::Markers);
+    notifyListeners(ChangeFlags::Tempo | ChangeFlags::Loop | ChangeFlags::Markers |
+                    ChangeFlags::Project);
 }
 
 // ===== Notification Helpers =====

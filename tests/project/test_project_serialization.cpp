@@ -39,6 +39,7 @@
 #include "magda/daw/media_db/MediaDbMetadata.hpp"
 #include "magda/daw/project/ProjectManager.hpp"
 #include "magda/daw/project/ProjectVersionMigration.hpp"
+#include "magda/daw/project/TimeSignaturesByBeat.hpp"
 #include "magda/daw/project/serialization/ProjectSerializer.hpp"
 
 using namespace magda;
@@ -1772,6 +1773,86 @@ TEST_CASE("Project Serialization Basics", "[project][serialization]") {
         REQUIRE(loaded.loopStartBeats == info.loopStartBeats);
         REQUIRE(loaded.loopEndBeats == info.loopEndBeats);
     }
+
+    SECTION("Time signature changes are saved, and a file's bad ones are left out (#3858)") {
+        ProjectInfo info;
+        auto json = ProjectSerializer::serializeProject(info);
+        CHECK_FALSE(json["project"].hasProperty("timeSignatureChanges"));
+
+        info.timeSignatureChanges = {{5, 6, 8}, {9, 4, 4}};
+        json = ProjectSerializer::serializeProject(info);
+        ProjectInfo loaded;
+        REQUIRE(ProjectSerializer::deserializeProject(json, loaded));
+        CHECK(loaded.timeSignatureChanges == info.timeSignatureChanges);
+
+        // Out of order, before bar 2 and twice on one bar.
+        info.timeSignatureChanges = {{9, 4, 4}, {1, 3, 4}, {5, 6, 8}, {5, 7, 8}};
+        json = ProjectSerializer::serializeProject(info);
+        REQUIRE(ProjectSerializer::deserializeProject(json, loaded));
+        CHECK(loaded.timeSignatureChanges ==
+              std::vector<ProjectTimeSignatureChange>{{5, 6, 8}, {9, 4, 4}});
+    }
+
+    SECTION("Changes this fork saved by beat open on the same bars") {
+        using Changes = std::vector<ProjectTimeSignatureChange>;
+        ProjectInfo info;
+        const auto open = [&info](const char* meterChanges, ProjectInfo& loaded) {
+            auto json = ProjectSerializer::serializeProject(info);
+            json["project"].getDynamicObject()->setProperty("meterChanges",
+                                                            juce::JSON::parse(meterChanges));
+            return ProjectSerializer::deserializeProject(json, loaded);
+        };
+        ProjectInfo loaded;
+        REQUIRE(open(R"([{"startBeat":4,"numerator":6,"denominator":8},
+                         {"startBeat":10,"numerator":3,"denominator":4}])",
+                     loaded));
+        CHECK(loaded.timeSignatureChanges == Changes{{2, 6, 8}, {4, 3, 4}});
+
+        // Saved again, only the changes by bar are left.
+        const auto saved = ProjectSerializer::serializeProject(loaded);
+        CHECK_FALSE(saved["project"].hasProperty("meterChanges"));
+        ProjectInfo again;
+        REQUIRE(ProjectSerializer::deserializeProject(saved, again));
+        CHECK(again.timeSignatureChanges == loaded.timeSignatureChanges);
+
+        ProjectInfo refused;
+        CHECK_FALSE(open(R"([{"startBeat":8,"numerator":6,"denominator":8},
+                             {"startBeat":4,"numerator":3,"denominator":4}])",
+                         refused));
+    }
+}
+
+TEST_CASE("Time signatures placed by beat keep every bar line", "[project][time_signature]") {
+    // Each case's changes start bars at their own beats, inside a bar or not.
+    const std::vector<std::vector<TimeSignatureAtBeat>> cases{
+        {{4.0, 6, 8}, {10.0, 3, 4}},  {{3.5, 6, 8}, {9.5, 4, 4}},   {{9.0, 6, 8}, {15.0, 5, 4}},
+        {{8.25, 7, 8}, {16.0, 4, 4}}, {{4.0, 18, 8}, {13.0, 4, 4}},
+    };
+    for (const auto& changes : cases) {
+        ProjectInfo info;
+        CHECK(setTimeSignaturesByBeat(info, changes));
+        const auto signatures = info.timeSignatures();
+        CHECK(normalizedTimeSignatureChanges(info.timeSignatureChanges) ==
+              info.timeSignatureChanges);
+        for (const auto& change : changes) {
+            CAPTURE(change.startBeat);
+            CHECK(signatures.at(change.startBeat).startBeat == Catch::Approx(change.startBeat));
+            CHECK(signatures.at(change.startBeat).barLength() ==
+                  Catch::Approx(change.numerator * 4.0 / change.denominator));
+        }
+    }
+
+    // A bar cut by the first change is bar 1, so the project's own signature is the short one.
+    ProjectInfo cut;
+    REQUIRE(setTimeSignaturesByBeat(cut, {{3.5, 6, 8}}));
+    CHECK(cut.timeSignatureNumerator == 7);
+    CHECK(cut.timeSignatureDenominator == 8);
+    CHECK(cut.timeSignatureChanges == std::vector<ProjectTimeSignatureChange>{{2, 6, 8}});
+
+    // No signature is 8.1 beats long: that change goes to the nearest bar line.
+    ProjectInfo moved;
+    CHECK_FALSE(setTimeSignaturesByBeat(moved, {{8.1, 3, 4}}));
+    CHECK(moved.timeSignatureChanges == std::vector<ProjectTimeSignatureChange>{{3, 3, 4}});
 }
 
 TEST_CASE("Project creation defaults roundtrip and support legacy files",

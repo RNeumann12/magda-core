@@ -20,6 +20,7 @@
 #include "../../core/TempoLane.hpp"
 #include "../../core/TimeStretchModes.hpp"
 #include "../../core/TrackManager.hpp"
+#include "../TimeSignaturesByBeat.hpp"
 #include "ProjectSerializer.hpp"
 
 namespace magda {
@@ -215,7 +216,7 @@ class WaveformStage {
         staged_.info.tempo = tempos_.front().bpm;
         stageTempoLane();
         nextLane_ = static_cast<AutomationLaneId>(staged_.automationLanes.size()) + 1;
-        std::map<double, ProjectMeterChange> meters;
+        std::map<double, TimeSignatureAtBeat> meters;
         visitWaveform(edit, "TIMESIG", [&](const auto& point) {
             const auto beat =
                 point.getDoubleAttribute("startBeat", point.getDoubleAttribute("beat"));
@@ -232,9 +233,13 @@ class WaveformStage {
         if (!meters.empty()) {
             staged_.info.timeSignatureNumerator = meters.begin()->second.numerator;
             staged_.info.timeSignatureDenominator = meters.begin()->second.denominator;
+            std::vector<TimeSignatureAtBeat> changes;
             for (const auto& [beat, meter] : meters)
                 if (beat > 0.0)
-                    staged_.info.meterChanges.push_back(meter);
+                    changes.push_back(meter);
+            if (!setTimeSignaturesByBeat(staged_.info, changes))
+                staged_.importWarnings.add("A Waveform meter change does not fit the bars and is "
+                                           "placed as near as it goes.");
         }
         stageMarkers(edit);
         collectTracks(edit, INVALID_TRACK_ID);

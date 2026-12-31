@@ -124,6 +124,9 @@ class MagdaApiLive : public MagdaApi {
     void setTransportLoopDispatcher(std::function<void(bool)> fn) {
         transport_.setLoopDispatcher(std::move(fn));
     }
+    void setTransportMetronomeDispatcher(std::function<void(bool)> fn) {
+        transport_.setMetronomeDispatcher(std::move(fn));
+    }
     void setTransportSeekDispatcher(std::function<void(double)> fn) {
         transport_.setSeekDispatcher(std::move(fn));
     }
@@ -140,8 +143,10 @@ class MagdaApiLive : public MagdaApi {
         project_.setLoopRangeDispatcher(std::move(fn));
     }
     void setProjectMeterDispatchers(std::function<void(double)> tempo,
-                                    std::function<void(int, int)> timeSignature) {
-        project_.setMeterDispatchers(std::move(tempo), std::move(timeSignature));
+                                    std::function<void(int, int)> timeSignature,
+                                    ProjectApiLive::TimeSignatureChangesFn timeSignatureChanges) {
+        project_.setMeterDispatchers(std::move(tempo), std::move(timeSignature),
+                                     std::move(timeSignatureChanges));
     }
     /** The arrangement image and window capture, which need the app's UI (#3699). */
     void setViewHooks(ViewApiLive::TimelineFn timeline, ViewApiLive::CaptureFn capture) {

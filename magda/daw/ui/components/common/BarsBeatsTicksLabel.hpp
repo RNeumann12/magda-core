@@ -8,11 +8,9 @@
 #include <array>
 #include <functional>
 
-#include "core/TempoUtils.hpp"
+#include "core/TimeSignatureMap.hpp"
 
 namespace magda {
-
-class TempoMap;
 
 /**
  * A composite label displaying bars.beats.ticks with three independently
@@ -57,7 +55,8 @@ class BarsBeatsTicksLabel : public juce::Component {
 
     // Time signature the value is decomposed by; beats are the signature's beats
     void setTimeSignature(int numerator, int denominator);
-    void setTempoMap(const TempoMap* map);
+    // The same for a position in the arrangement, whose time signature may change
+    void setTimeSignatures(const TimeSignatureMap& signatures);
 
     // Whether display is 1-indexed position (true) or 0-indexed duration (false)
     void setBarsBeatsIsPosition(bool isPosition);
@@ -156,9 +155,7 @@ class BarsBeatsTicksLabel : public juce::Component {
     double minValue_ = 0.0;
     double maxValue_ = 1.0;
     double defaultValue_ = 0.0;
-    const TempoMap* tempoMap_ = nullptr;
-    int numerator_ = DEFAULT_TIME_SIGNATURE_NUMERATOR;
-    int denominator_ = DEFAULT_TIME_SIGNATURE_DENOMINATOR;
+    TimeSignatureMap signatures_;
     bool barsBeatsIsPosition_ = true;
     /// A negative value shows its magnitude with a minus on the bars segment.
     bool negative_ = false;

@@ -83,15 +83,21 @@ std::vector<engine::TempoChange> tempoLaneChanges() {
     return changes;
 }
 
+std::vector<engine::TimeSignatureChange> timeSignaturesFor(
+    int numerator, int denominator, const std::vector<ProjectTimeSignatureChange>& changes) {
+    std::vector<engine::TimeSignatureChange> signatures;
+    for (const auto& section : TimeSignatureMap(numerator, denominator, changes).sections())
+        signatures.push_back({.startBeat = section.startBeat,
+                              .numerator = section.numerator,
+                              .denominator = section.denominator});
+    return signatures;
+}
+
 engine::TempoMap tempoMapFor(const std::vector<engine::TempoChange>& changes, double bpm,
-                             int numerator, int denominator) {
-    if (changes.empty())
-        return tempoMapAt(bpm, numerator, denominator);
-    return engine::TempoMap(changes, {engine::TimeSignatureChange{
-                                         .startBeat = 0.0,
-                                         .numerator = numerator,
-                                         .denominator = denominator,
-                                     }});
+                             std::vector<engine::TimeSignatureChange> signatures) {
+    return engine::TempoMap(changes.empty() ? std::vector{engine::TempoChange{.bpm = bpm}}
+                                            : changes,
+                            std::move(signatures));
 }
 
 double projectEndBeat() {

@@ -27,6 +27,7 @@ class ProjectApiLive : public ProjectApi {
                             ProjectFileOperationCallback onComplete) override;
     void setTempo(double bpm) override;
     void setTimeSignature(int numerator, int denominator) override;
+    void setTimeSignatureChanges(std::vector<ProjectTimeSignatureChange> changes) override;
     void setLoopRange(double startBeats, double endBeats) override;
     std::vector<ProjectTimelineMarker> getMarkers() const override;
     void setMarkers(std::vector<ProjectTimelineMarker> markers) override;
@@ -38,9 +39,11 @@ class ProjectApiLive : public ProjectApi {
     void setEngineLoopEnabledWriter(std::function<void(bool)> writer);
     /** Route loop-range writes through the timeline controller, which updates the engine too. */
     void setLoopRangeDispatcher(std::function<void(double, double)> dispatch);
+    using TimeSignatureChangesFn = std::function<void(std::vector<ProjectTimeSignatureChange>)>;
     /** Route tempo and time-signature writes through the timeline controller the same way. */
     void setMeterDispatchers(std::function<void(double)> tempo,
-                             std::function<void(int, int)> timeSignature);
+                             std::function<void(int, int)> timeSignature,
+                             TimeSignatureChangesFn timeSignatureChanges);
     void setEngineTempoMap(std::function<const TempoMap*()> getter);
     /// Read and write markers in the timeline controller, which holds them while a project is open.
     void setMarkersAccess(std::function<std::vector<ProjectTimelineMarker>()> read,
@@ -61,6 +64,7 @@ class ProjectApiLive : public ProjectApi {
     std::function<void(double, double)> loopRangeDispatch_;
     std::function<void(double)> tempoDispatch_;
     std::function<void(int, int)> timeSignatureDispatch_;
+    TimeSignatureChangesFn timeSignatureChangesDispatch_;
     std::function<void(const ProjectInfo&)> projectRestorer_;
     std::function<const TempoMap*()> engineTempoMap_;
     std::function<std::vector<ProjectTimelineMarker>()> markersReader_;

@@ -106,6 +106,7 @@ HandlerResult projectSaveAs(MagdaApi&, const juce::var&, const RequestContext&);
 HandlerResult projectSave(MagdaApi&, const juce::var&, const RequestContext&);
 HandlerResult projectSetTempo(MagdaApi&, const juce::var&, const RequestContext&);
 HandlerResult projectSetTimeSignature(MagdaApi&, const juce::var&, const RequestContext&);
+HandlerResult projectSetTimeSignatureChanges(MagdaApi&, const juce::var&, const RequestContext&);
 HandlerResult projectSetLoopRange(MagdaApi&, const juce::var&, const RequestContext&);
 
 // Timeline markers
@@ -118,6 +119,8 @@ HandlerResult markersSetAll(MagdaApi&, const juce::var&, const RequestContext&);
 // Images of the session (#3699)
 HandlerResult timelineImage(MagdaApi&, const juce::var&, const RequestContext&);
 HandlerResult uiScreenshot(MagdaApi&, const juce::var&, const RequestContext&);
+HandlerResult viewGet(MagdaApi&, const juce::var&, const RequestContext&);
+HandlerResult viewSet(MagdaApi&, const juce::var&, const RequestContext&);
 
 // Saved track-chain presets
 HandlerResult trackPresetsList(MagdaApi&, const juce::var&, const RequestContext&);
@@ -130,6 +133,7 @@ HandlerResult tracksCreateFromPreset(MagdaApi&, const juce::var&, const RequestC
 HandlerResult tracksApplyPreset(MagdaApi&, const juce::var&, const RequestContext&);
 HandlerResult tracksUpdate(MagdaApi&, const juce::var&, const RequestContext&);
 HandlerResult tracksDelete(MagdaApi&, const juce::var&, const RequestContext&);
+HandlerResult tracksDuplicate(MagdaApi&, const juce::var&, const RequestContext&);
 HandlerResult tracksGroup(MagdaApi&, const juce::var&, const RequestContext&);
 HandlerResult tracksMove(MagdaApi&, const juce::var&, const RequestContext&);
 
@@ -258,6 +262,7 @@ HandlerResult transportPlay(MagdaApi&, const juce::var&, const RequestContext&);
 HandlerResult transportStop(MagdaApi&, const juce::var&, const RequestContext&);
 HandlerResult transportSetRecording(MagdaApi&, const juce::var&, const RequestContext&);
 HandlerResult transportSetLoopEnabled(MagdaApi&, const juce::var&, const RequestContext&);
+HandlerResult transportSetMetronomeEnabled(MagdaApi&, const juce::var&, const RequestContext&);
 HandlerResult transportSeek(MagdaApi&, const juce::var&, const RequestContext&);
 HandlerResult transportSeekRelative(MagdaApi&, const juce::var&, const RequestContext&);
 

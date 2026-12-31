@@ -46,7 +46,8 @@ std::vector<Topic> topicsFor(const juce::String& operationName) {
     // Session slots are keyed by track and derived from clips, so a track
     // disappearing takes its column of the grid with it.
     if (operationName == "tracks.create" || operationName == "tracks.createFromPreset" ||
-        operationName == "tracks.delete" || operationName == "chordTrack.ensure")
+        operationName == "tracks.delete" || operationName == "tracks.duplicate" ||
+        operationName == "chordTrack.ensure")
         return {Topic::Tracks, Topic::Clips, Topic::Devices, Topic::Session};
     if (operationName == "chordTrack.replaceProgression" || operationName == "chordTrack.extract")
         return {Topic::Tracks, Topic::Clips, Topic::Devices, Topic::Session};
@@ -79,6 +80,12 @@ std::vector<Topic> topicsFor(const juce::String& operationName) {
         return {Topic::Devices};
     if (operationName.startsWith("selection."))
         return {Topic::Selection};
+    if (operationName == "focused.setMacro")
+        return {Topic::Devices, Topic::Focused};
+    if (operationName.startsWith("focused."))
+        return {Topic::Selection, Topic::Focused};
+    if (operationName.startsWith("view."))
+        return {Topic::View};
     if (operationName.startsWith("transport."))
         return {Topic::Transport};
     if (operationName == "session.createScene" || operationName == "session.moveScene" ||
@@ -673,6 +680,7 @@ void RemoteApiService::projectReplaced() {
     if (shutdown_.load(std::memory_order_acquire))
         return;
     projectReplacementInProgress_.store(false, std::memory_order_release);
+    projectGeneration_.fetch_add(1, std::memory_order_acq_rel);
     const bool fromHandler = isExecutingOnThisThread();
     if (diagnostics_)
         diagnostics_->projectReplaced();
@@ -734,8 +742,10 @@ void RemoteApiService::projectReplaced() {
 }
 
 void RemoteApiService::projectReplacementStarted() {
-    if (!shutdown_.load(std::memory_order_acquire))
-        projectReplacementInProgress_.store(true, std::memory_order_release);
+    if (shutdown_.load(std::memory_order_acquire))
+        return;
+    projectReplacementInProgress_.store(true, std::memory_order_release);
+    projectGeneration_.fetch_add(1, std::memory_order_acq_rel);
 }
 
 void RemoteApiService::noteModelChanged(Topic topic) {

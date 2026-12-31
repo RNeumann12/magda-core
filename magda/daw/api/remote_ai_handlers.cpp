@@ -161,8 +161,7 @@ double sourceSecondsAt(const ClipInfo& clip, const AudioEvent& event, double bea
 struct AnalysisTimeline {
     std::shared_ptr<const TempoMap> map;
     double bpm = 120.0;
-    double barLength = 4.0;
-    int denominator = 4;
+    TimeSignatureMap signatures;
 
     double secondsAt(double beat) const {
         return map ? map->beatToTime(beat) : beat * 60.0 / bpm;
@@ -170,17 +169,8 @@ struct AnalysisTimeline {
     double beatAt(double seconds) const {
         return map ? map->timeToBeat(seconds) : seconds * bpm / 60.0;
     }
-    TempoMap::BarPosition barAt(double beat) const {
-        return barAtBeat(map.get(), beat, barLength, denominator);
-    }
-    double barStart(int bar) const {
-        if (map)
-            if (const auto beat = map->barStartBeat(bar))
-                return *beat;
-        return bar * barLength;
-    }
     juce::String barText(double beat) const {
-        return formatBarAtBeat(map.get(), beat, barLength, denominator);
+        return formatBarAtBeat(signatures, beat);
     }
     juce::var positionAt(double beat) const {
         auto result = object();
@@ -197,8 +187,7 @@ AnalysisTimeline captureAnalysisTimeline(MagdaApi& api) {
     if (const auto* map = api.project().tempoMap())
         timeline.map = map->snapshot();
     timeline.bpm = std::max(1.0, info.tempo);
-    timeline.barLength = std::max(0.25, info.beatsPerBar());
-    timeline.denominator = std::max(1, info.timeSignatureDenominator);
+    timeline.signatures = info.timeSignatures();
     return timeline;
 }
 
@@ -653,8 +642,8 @@ ai::TimeAxis axisFor(const LoadedAudio& loaded) {
     axis.durationSeconds = loaded.audio.getNumSamples() / std::max(1.0, loaded.sampleRate);
     if (const auto& timeline = loaded.timeline) {
         axis.secondsToBeat = [timeline](double seconds) { return timeline->beatAt(seconds); };
-        axis.barNumberAtBeat = [timeline](double beat) { return timeline->barAt(beat).bar; };
-        axis.barStartBeat = [timeline](int bar) { return timeline->barStart(bar); };
+        axis.barNumberAtBeat = [timeline](double beat) { return timeline->signatures.barAt(beat); };
+        axis.barStartBeat = [timeline](int bar) { return timeline->signatures.barStart(bar); };
     }
     return axis;
 }

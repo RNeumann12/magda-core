@@ -102,7 +102,7 @@ PanelHit panelHit(int x, int y, const PanelSnapshot& s) {
 
     // Selection edges win across the lane. A selection body wins over empty
     // space and the lower time-selection zone, while an upper-zone clip keeps
-    // ownership so it can be dragged normally after trimming the selection.
+    // ownership so it can be dragged normally.
     if (hit.onSelectionEdge)
         hit.zone =
             hit.selectionEdgeIsLeft ? PanelZone::SelectionEdgeLeft : PanelZone::SelectionEdgeRight;
@@ -282,11 +282,12 @@ CursorKind clipCursor(const ClipHit& hit, bool selected, const ModifierSnapshot&
     if (mods.command && !mods.shift && !mods.ctrl)
         return CursorKind::Overlap;
 
-    if (selected && (hit.onLeftEdge || hit.onRightEdge))
+    // A press on an edge selects and resizes in one drag, so selection doesn't gate it.
+    if (hit.onLeftEdge || hit.onRightEdge)
         return mods.shift ? CursorKind::UpDownLeftRightResize : CursorKind::LeftRightResize;
     if (selected)
         return CursorKind::DraggingHand;  // grab-to-move zone (policy: #1718)
-    return CursorKind::Normal;            // unselected: click to select first
+    return CursorKind::Normal;
 }
 
 }  // namespace magda::interaction

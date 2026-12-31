@@ -33,6 +33,7 @@ set(TEST_SOURCES
     midi/test_midi_legato.cpp
     midi/test_midi_split_glue.cpp
     midi/test_midi_note_mute.cpp
+    midi/test_midi_note_resize.cpp
     midi/test_midi_key_scale.cpp
     midi/test_midi_offset.cpp
     midi/test_midi_export_range.cpp
@@ -52,6 +53,7 @@ set(TEST_SOURCES
     extensions/test_track_decorations.cpp
     extensions/test_midi_event_generators.cpp
     extensions/test_drawer_lanes.cpp
+    extensions/test_articulations.cpp
     # An extension's device faceplates (#3535)
     ui/test_device_faceplate_registry.cpp
     ui/test_registered_presentation.cpp
@@ -97,6 +99,7 @@ set(TEST_SOURCES
     devices/test_preset_drops.cpp
     # Racks listed and dropped as devices from the browser (#3417)
     devices/test_rack_devices.cpp
+    devices/test_monitor_correction_placement.cpp
     devices/test_device_state_hydration.cpp
     devices/test_internal_plugin_registry.cpp
     # Engine-neutral internal device state schema v2 (issue #1887)
@@ -239,6 +242,7 @@ set(TEST_SOURCES
     ui/test_velocity_lane_utils.cpp
     ui/test_circle_of_fifths.cpp
     utilities/test_grid_constants.cpp
+    utilities/test_time_signature_map.cpp
     utilities/test_ui_scale.cpp
     media/test_media_explorer_preview_state.cpp
     ui/test_timeline_loop_activation.cpp
@@ -404,6 +408,8 @@ set(TEST_SOURCES
     controllers/test_gesture_router.cpp
     # Key mapping persistence tests (epic:command-registry -- #20)
     controllers/test_key_mapping_store.cpp
+    # Edit-tool keys per editor (#3871)
+    controllers/test_edit_tool_keys.cpp
     ui/test_menu_manager.cpp
     # MenuManager builds into magda_daw_app, so the tests need its implementation directly.
     ../magda/daw/ui/windows/MenuManager.cpp
@@ -764,6 +770,7 @@ set(TEST_SOURCES
     list(APPEND TEST_SOURCES engine/test_engine_device_layer.cpp)
     list(APPEND TEST_SOURCES engine/test_device_state_native.cpp)
     list(APPEND TEST_SOURCES devices/test_convolution_device.cpp)
+    list(APPEND TEST_SOURCES devices/test_monitor_correction.cpp)
     list(APPEND TEST_SOURCES devices/test_device_param_schema_native.cpp)
     list(APPEND TEST_SOURCES dsp/test_faust_instrument_voice_modes.cpp)
     list(APPEND TEST_SOURCES dsp/test_faust_instrument_tempo.cpp)
@@ -1103,6 +1110,11 @@ target_sources(magda_juce_tests PRIVATE
     ui/test_midi_out_selector_juce.cpp
     # The master's output selector lists device pairs only (#3424)
     ui/test_master_output_selector_juce.cpp
+    # The mixer's Monitor Correction bypass, and the device's faceplate (#3831)
+    ui/test_monitor_correction_ui_juce.cpp
+    ../magda/daw/ui/components/mixer/MonitorCorrectionButton.cpp
+    ../magda/daw/ui/components/chain/custom_ui/MonitorCorrectionUI.cpp
+    ../magda/daw/ui/components/chain/slot/DeviceFaceplateRegistry.cpp
     # The audio editor's grid is its clip's, not the arrangement's (#3694)
     ui/test_waveform_editor_grid_juce.cpp
     ../magda/daw/ui/panels/content/WaveformEditorContent.cpp
@@ -1134,6 +1146,7 @@ target_sources(magda_juce_tests PRIVATE
     clips/test_clip_inspector_juce.cpp
     clips/test_multi_clip_resize_preview_juce.cpp
     clips/test_clip_volume_handle_juce.cpp
+    clips/test_drag_snap_bypass_juce.cpp
     clips/test_clip_paint_juce.cpp
     # The clip span decides what plays, not which notes the piano roll shows.
     ui/test_piano_roll_notes_outside_clip_juce.cpp
@@ -1153,8 +1166,21 @@ target_sources(magda_juce_tests PRIVATE
     ui/test_clip_file_import_juce.cpp
     # Mods and macros panels and folded inspector sections start hidden
     ui/test_panel_defaults_juce.cpp
+    ui/test_panel_content_host_juce.cpp
     # Files dropped straight onto a Drum Grid track (#2172)
     ui/test_drum_grid_file_drop_juce.cpp
+    # Dragging a drum note's edge commits what the drag previews
+    ui/test_drum_grid_note_resize_juce.cpp
+    ../magda/daw/ui/panels/content/DrumGridClipContent.cpp
+    ../magda/daw/ui/panels/content/MidiEditorContent.cpp
+    ../magda/daw/ui/components/pianoroll/CCLaneComponent.cpp
+    ../magda/daw/ui/components/pianoroll/MidiDrawerComponent.cpp
+    ../magda/daw/ui/components/pianoroll/MidiTakeLanesComponent.cpp
+    ../magda/daw/ui/components/pianoroll/NoteExpressionLaneComponent.cpp
+    ../magda/daw/ui/components/pianoroll/ProgramChangeLaneComponent.cpp
+    ../magda/daw/ui/components/pianoroll/ArticulationLaneComponent.cpp
+    ../magda/daw/ui/components/pianoroll/VelocityLaneComponent.cpp
+    ../magda/daw/ui/components/common/EditorRail.cpp
     ui/test_multiband_curve_view_juce.cpp
     # A released curve point outlives the rebuild its move commits
     ui/test_curve_editor_rebuild_juce.cpp
@@ -1193,7 +1219,9 @@ target_sources(magda_juce_tests PRIVATE
     ../magda/daw/ui/components/chain/params/ParamLinkMenu.cpp
     ../magda/daw/ui/components/chain/params/ModulationBakeAction.cpp
     ../magda/daw/ui/components/chain/params/ParamModulationPainter.cpp
+    ../magda/daw/ui/components/common/GridOverlayComponent.cpp
     ui/test_timeline_extreme_zoom_paint_juce.cpp
+    ui/test_time_signature_grid_juce.cpp
     ui/test_repaint_invariance_juce.cpp
     ui/test_arrange_beat_native_juce.cpp
     # The lane header's value axis: eight label sources picked by scale and
@@ -1217,6 +1245,7 @@ target_sources(magda_juce_tests PRIVATE
     ../magda/daw/ui/components/chain/compiled/CompiledMultibandCurveView.cpp
     ../magda/daw/ui/components/chain/layout/DeviceShellPainter.cpp
     ../magda/daw/ui/dialogs/ParameterConfigDialog.cpp
+    ../magda/daw/ui/dialogs/ArticulationSetDialog.cpp
     ../magda/daw/ui/panels/content/inspector/clip/ClipInspectorInit.cpp
     ../magda/daw/ui/panels/content/inspector/clip/ClipInspectorSections.cpp
     ../magda/daw/ui/panels/content/inspector/clip/ClipInspectorLifecycle.cpp
@@ -1244,6 +1273,9 @@ target_sources(magda_juce_tests PRIVATE
     ../magda/daw/ui/components/common/curve/CurveBezierHandle.cpp
     ../magda/daw/ui/components/common/curve/CurveTensionHandle.cpp
     ../magda/daw/ui/components/automation/AutomationClipComponent.cpp
+    ../magda/daw/ui/components/automation/AutomationMenu.cpp
+    ../magda/daw/ui/components/automation/PinnedAutomationLanes.cpp
+    ui/test_pinned_automation_lanes_juce.cpp
     ../magda/daw/ui/components/waveform/ClipWaveformPainter.cpp
     ../magda/daw/ui/components/common/Toast.cpp
     ../magda/daw/ui/components/common/TrackRoleIcon.cpp
@@ -1266,6 +1298,7 @@ target_sources(magda_juce_tests PRIVATE
     ui/test_view_mode_rebuild_juce.cpp
     ui/test_track_row_extensions_juce.cpp
     ui/test_gain_envelope_editor_juce.cpp
+    ui/test_edit_tool_keys_juce.cpp
     # timeline.image draws the arrangement with the clip painters (#3699).
     ui/test_timeline_image_juce.cpp
     ../magda/daw/ui/components/timeline/TimelineImage.cpp

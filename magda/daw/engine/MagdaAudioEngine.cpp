@@ -4,8 +4,6 @@
 #include "MagdaAudioEngine.hpp"
 
 #include <algorithm>
-#include <cmath>
-#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -21,12 +19,12 @@
 #include "../core/Config.hpp"
 #include "../core/DeviceStateCommands.hpp"
 #include "../core/GrooveStore.hpp"
-#include "../core/TempoUtils.hpp"
 #include "../core/TrackManager.hpp"
 #include "../core/UndoManager.hpp"  // complete type for the unique_ptr this forwards
 #include "../core/UserAlert.hpp"
 #include "../core/controllers/MidiLearnCoordinator.hpp"
 #include "../music/GrooveLibrary.hpp"
+#include "../project/ProjectManager.hpp"
 #include "AppServices.hpp"
 #include "OfflineRenderRefusal.hpp"
 #include "PluginService.hpp"
@@ -52,7 +50,8 @@ magda::daw::engine_host::EngineHost::HardwareChannelCatalog hardwareCatalog(
     const magda::AudioIOService& audioIO, bool inputs) {
     auto direction = inputs ? audioIO.inputs() : audioIO.outputs();
     return {.enabledChannels = std::move(direction.open),
-            .namesByChannel = std::move(direction.routeNames)};
+            .namesByChannel = std::move(direction.routeNames),
+            .monoChannels = std::move(direction.mono)};
 }
 }  // namespace
 
@@ -83,35 +82,16 @@ MagdaAudioEngine::MagdaAudioEngine(AudioEngineOptions options) : headless_(optio
     api_->setProjectLoopEnabledWriter([this](bool enabled) { setLooping(enabled); });
     api_->setProjectTempoMap([this] { return tempoMap(); });
     SamplerMedia::getInstance().setProvider(modelSamplerMedia);
+    api_->setTransportMetronomeDispatcher([this](bool enabled) { setMetronomeEnabled(enabled); });
     api_->setTransportEngineState({
         .playing = [this] { return isPlaying(); },
         .recording = [this] { return isRecording(); },
         .recordingBlocker = [this] { return host_->recordingBlocker().toStdString(); },
         .looping = [this] { return isLooping(); },
+        .metronome = [this] { return isMetronomeEnabled(); },
         .positionBeats = [this] { return host_->requestedPositionBeats(); },
-        .beatsAtBarOffset =
-            [this](double beat, int deltaBars) {
-                if (deltaBars == 0)
-                    return beat;
-                const auto* map = tempoMap();
-                const auto source = map->barPositionAt(beat);
-                if (!source)
-                    return beat;
-                const int bar = source->bar + deltaBars;
-                if (bar < 0)
-                    return 0.0;
-                const auto start = map->barStartBeat(bar);
-                const auto end = map->barStartBeat(bar + 1);
-                const auto destination = start ? map->barPositionAt(*start) : std::nullopt;
-                if (!start || !end || !destination)
-                    return beat;
-                const double signatureBeat = destination->signatureBeatLength;
-                const double target = *start + source->beatInBar * signatureBeat;
-                if (target < *end)
-                    return target;
-                const double tick = signatureBeat / TICKS_PER_SIGNATURE_BEAT;
-                return *start + std::max(0.0, std::ceil((*end - *start) / tick) - 1.0) * tick;
-            },
+        .timeSignatures =
+            [] { return ProjectManager::getInstance().getCurrentProjectInfo().timeSignatures(); },
     });
 }
 
@@ -405,10 +385,6 @@ bool MagdaAudioEngine::isWaitingForPhase() const {
 void MagdaAudioEngine::setTimeSignature(int numerator, int denominator) {
     host_->setTimeSignature(numerator, denominator);
 }
-
-void MagdaAudioEngine::setMeterChanges(const std::vector<ProjectMeterChange>& changes) {
-    host_->setMeterChanges(changes);
-}
 void MagdaAudioEngine::getTimeSignature(int& numerator, int& denominator) const {
     host_->getTimeSignature(numerator, denominator);
 }
@@ -431,6 +407,7 @@ BeatRange MagdaAudioEngine::getLoopRegionBeats() const {
 }
 void MagdaAudioEngine::setMetronomeEnabled(bool enabled) {
     host_->setMetronomeEnabled(enabled);
+    api_->notifyTransportStateChanged();
 }
 bool MagdaAudioEngine::isMetronomeEnabled() const {
     return host_->isMetronomeEnabled();

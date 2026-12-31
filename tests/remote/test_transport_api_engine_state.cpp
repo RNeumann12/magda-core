@@ -13,15 +13,14 @@ struct FakeEngine {
     bool recording = false;
     bool looping = false;
     double positionBeats = 0.0;
-    double beatsPerBar = 4.0;
+    magda::TimeSignatureMap signatures{};
 
     magda::TransportApiLive::EngineState state() {
         return {.playing = [this] { return playing; },
                 .recording = [this] { return recording; },
                 .looping = [this] { return looping; },
                 .positionBeats = [this] { return positionBeats; },
-                .beatsAtBarOffset = [this](double beats,
-                                           int bars) { return beats + bars * beatsPerBar; }};
+                .timeSignatures = [this] { return signatures; }};
     }
 };
 
@@ -41,7 +40,7 @@ TEST_CASE("Transport reads come from an engine with no Edit", "[remote][transpor
     CHECK(transport.isLoopEnabled());
     CHECK(transport.getPositionBeats() == 6.5);
 
-    engine.beatsPerBar = 3.5;
+    engine.signatures = magda::TimeSignatureMap(7, 8);
     CHECK(transport.beatsAtBarOffset(6.5, 2) == 13.5);
     CHECK(transport.beatsAtBarOffset(6.5, -1) == 3.0);
 }
@@ -76,7 +75,7 @@ TEST_CASE("Bar seeks on an engine with no Edit follow its meter and clamp at the
           "[remote][transport][2556]") {
     FakeEngine engine;
     engine.positionBeats = 7.5;
-    engine.beatsPerBar = 3.0;
+    engine.signatures = magda::TimeSignatureMap(3, 4);
     magda::TransportApiLive transport;
     transport.setEngineState(engine.state());
     double seekedTo = -1.0;
@@ -172,6 +171,18 @@ TEST_CASE("Native transport bar seeks retain the offset within the bar",
     CHECK(engine.positionBeats == 14.5);
 }
 
+TEST_CASE("Bar seeks follow the time signature changes they cross", "[remote][transport][3858]") {
+    // Bars start at 0, 4, 6 and 10.
+    FakeEngine engine;
+    engine.signatures = magda::TimeSignatureMap(4, 4, {{2, 2, 4}, {3, 4, 4}});
+    magda::TransportApiLive transport;
+    transport.setEngineState(engine.state());
+    CHECK(transport.beatsAtBarOffset(1.0, 1) == 5.0);
+    CHECK(transport.beatsAtBarOffset(1.0, 2) == 7.0);
+    CHECK(transport.beatsAtBarOffset(11.0, -2) == 5.0);
+    CHECK(transport.beatsAtBarOffset(3.5, 1) == 5.0);  // past a 2/4 bar: its last beat
+}
+
 TEST_CASE("Native transport bar seeks bound extreme requests", "[remote][transport][2918]") {
     FakeEngine engine;
     engine.positionBeats = 8.0;
@@ -229,4 +240,17 @@ TEST_CASE("The engine's reason for refusing Record reaches the transport",
     state.recordingBlocker = [] { return std::string("No track is armed for recording."); };
     transport.setEngineState(std::move(state));
     CHECK(transport.recordingBlocker() == "No track is armed for recording.");
+}
+
+TEST_CASE("The metronome reads the engine and writes through its dispatcher",
+          "[remote][transport]") {
+    magda::TransportApiLive transport;
+    transport.setMetronomeEnabled(true);
+    CHECK_FALSE(transport.isMetronomeEnabled());
+
+    bool metronome = false;
+    transport.setEngineState({.metronome = [&] { return metronome; }});
+    transport.setMetronomeDispatcher([&](bool enabled) { metronome = enabled; });
+    transport.setMetronomeEnabled(true);
+    CHECK(transport.isMetronomeEnabled());
 }

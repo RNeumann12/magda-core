@@ -4,11 +4,11 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "AudioClipTestHelpers.hpp"
-#include "MeterChangeMap.hpp"
 #include "MockMagdaApi.hpp"
 #include "RemoteTestScopes.hpp"
 #include "magda/daw/api/remote_mcp.hpp"
 #include "magda/daw/api/remote_service.hpp"
+#include "magda/daw/core/ViewModeController.hpp"
 
 using namespace magda;
 using namespace magda::remote;
@@ -67,6 +67,22 @@ void installHooks(MockMagdaApi& api, TimelineImageRequest* seen = nullptr) {
 }
 
 }  // namespace
+
+TEST_CASE("timeline.image counts bars across time signature changes (#3858)", "[remote][view]") {
+    const ScopedMessageThreadAssertionDisabler relaxation;
+    MockMagdaApi api;
+    TimelineImageRequest seen;
+    installHooks(api, &seen);
+    api.project().setTimeSignatureChanges({{3, 7, 8}});
+    RemoteApiService service(api);
+
+    const auto response =
+        run(service, "timeline.image", object({{"startBeat", 6.0}, {"endBeat", 12.0}}));
+    REQUIRE(response.ok);
+    CHECK(static_cast<int>(response.result["start"]["bar"]) == 2);
+    CHECK(static_cast<int>(response.result["end"]["bar"]) == 4);
+    CHECK(static_cast<double>(response.result["end"]["beatInBar"]) == 1.5);
+}
 
 TEST_CASE("timeline.image returns the drawn arrangement with its positions in bars (#3699)",
           "[remote][view]") {
@@ -241,13 +257,12 @@ TEST_CASE("A clip's waveform and spectrogram images cover the beats it plays (#3
     CHECK(decoded(part.result["image"]).getHeight() == 100);
 
     // Saved to a file without its inline data, and placed by the project's meter changes.
-    const magda::test::MeterChangeMap meters;
-    api.project_.map = &meters;
+    api.project_.info.timeSignatureChanges = {{2, 3, 4}};
     const auto saved = run(
         service, "clips.waveformImage",
         object(
             {{"clipId", 7}, {"startBeat", 8.0}, {"persist", true}, {"includeImageData", false}}));
-    api.project_.map = nullptr;
+    api.project_.info.timeSignatureChanges.clear();
     REQUIRE(saved.ok);
     CHECK(static_cast<int>(saved.result["start"]["bar"]) == 3);
     CHECK(static_cast<double>(saved.result["start"]["beatInBar"]) == 2.0);
@@ -323,4 +338,54 @@ TEST_CASE("MCP sends a result's image as image content, and its text without the
     CHECK(decoded(content[1]).getWidth() == 64);
     CHECK(reply.result["structuredContent"]["image"]["data"].toString() ==
           "(sent as MCP image content)");
+}
+
+namespace {
+
+/// Leaves the view mode singleton as it found it.
+struct ViewModeRestorer {
+    ViewModeController& controller = ViewModeController::getInstance();
+    ViewMode before = controller.getViewMode();
+    ~ViewModeRestorer() {
+        controller.setExclusive(ViewMode::Master, false);
+        controller.setViewMode(before);
+    }
+};
+
+}  // namespace
+
+TEST_CASE("view.set switches the main window's view without a new revision", "[remote][view]") {
+    const ScopedMessageThreadAssertionDisabler relaxation;
+    ViewModeRestorer modes;
+    modes.controller.setViewMode(ViewMode::Arrange);
+    MockMagdaApi api;
+    RemoteApiService service(api);
+    const auto before = service.currentRevision();
+
+    CHECK(run(service, "view.get", object({})).result["view"].toString() == "arrange");
+    const auto response = run(service, "view.set", object({{"view", "session"}}));
+    REQUIRE(response.ok);
+    CHECK(response.result["view"].toString() == "session");
+    CHECK(modes.controller.getViewMode() == ViewMode::Live);
+    CHECK(service.currentRevision() == before);
+
+    REQUIRE(run(service, "view.set", object({{"view", "mix"}})).ok);
+    CHECK(run(service, "view.get", object({})).result["view"].toString() == "mix");
+}
+
+TEST_CASE("view.set leaves an exclusive mode alone", "[remote][view]") {
+    const ScopedMessageThreadAssertionDisabler relaxation;
+    ViewModeRestorer modes;
+    modes.controller.setExclusive(ViewMode::Master, true);
+    modes.controller.setViewMode(ViewMode::Master);
+    MockMagdaApi api;
+    RemoteApiService service(api);
+
+    const auto refused = run(service, "view.set", object({{"view", "mix"}}));
+    REQUIRE_FALSE(refused.ok);
+    CHECK(refused.error.code == ErrorCode::Conflict);
+    CHECK(run(service, "view.get", object({})).result["view"].toString() == "master");
+
+    const auto invalid = run(service, "view.set", object({{"view", "master"}}));
+    CHECK(invalid.error.code == ErrorCode::ValidationFailed);
 }

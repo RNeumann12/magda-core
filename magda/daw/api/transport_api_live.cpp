@@ -66,6 +66,15 @@ void TransportApiLive::setLoopEnabled(bool enabled) {
         loopDispatch_(enabled);
 }
 
+bool TransportApiLive::isMetronomeEnabled() const {
+    return engineState_.metronome && engineState_.metronome();
+}
+
+void TransportApiLive::setMetronomeEnabled(bool enabled) {
+    if (metronomeDispatch_)
+        metronomeDispatch_(enabled);
+}
+
 double TransportApiLive::getPositionBeats() const {
     return engineState_.positionBeats ? engineState_.positionBeats() : 0.0;
 }
@@ -76,7 +85,9 @@ void TransportApiLive::setPositionBeats(double beats) {
 }
 
 double TransportApiLive::beatsAtBarOffset(double beats, int deltaBars) const {
-    return engineState_.beatsAtBarOffset ? engineState_.beatsAtBarOffset(beats, deltaBars) : beats;
+    if (engineState_.timeSignatures)
+        return engineState_.timeSignatures().offsetByBars(beats, deltaBars);
+    return beats;
 }
 
 }  // namespace magda

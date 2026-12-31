@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <utility>
 
 #include "../core/ClipInfo.hpp"
 #include "../project/ProjectInfo.hpp"
@@ -10,7 +12,6 @@
 #include "clip_api.hpp"
 #include "magda_api.hpp"
 #include "project_api.hpp"
-#include "remote_bar_position.hpp"
 #include "remote_handlers.hpp"
 #include "view_api.hpp"
 
@@ -26,13 +27,47 @@ void put(juce::var& target, const juce::Identifier& key, const juce::var& value)
     target.getDynamicObject()->setProperty(key, value);
 }
 
-/// Bar and beat in it from the tempo map, so meter changes count.
-juce::var position(MagdaApi& api, double beat) {
-    const int bar = barPosition(api, beat).bar;
+/// PNG when @p jpegQuality is zero, else JPEG; the data is base64 for MCP image content.
+juce::var imageJson(const juce::Image& image, float jpegQuality) {
+    juce::MemoryOutputStream encoded;
+    if (jpegQuality > 0.0f) {
+        juce::JPEGImageFormat jpeg;
+        jpeg.setQuality(jpegQuality);
+        jpeg.writeImageToStream(image, encoded);
+    } else {
+        juce::PNGImageFormat().writeImageToStream(image, encoded);
+    }
+    auto result = object();
+    put(result, "mimeType", jpegQuality > 0.0f ? "image/jpeg" : "image/png");
+    put(result, "width", image.getWidth());
+    put(result, "height", image.getHeight());
+    put(result, "data", juce::Base64::toBase64(encoded.getData(), encoded.getDataSize()));
+    return result;
+}
+
+/// ViewMode under the names the view buttons show.
+constexpr std::array<std::pair<ViewMode, const char*>, 4> kViewNames{{
+    {ViewMode::Live, "session"},
+    {ViewMode::Arrange, "arrange"},
+    {ViewMode::Mix, "mix"},
+    {ViewMode::Master, "master"},
+}};
+
+juce::var viewJson(MagdaApi& api) {
+    auto result = object();
+    const auto mode = api.view().viewMode();
+    for (const auto& [candidate, name] : kViewNames)
+        if (candidate == mode)
+            put(result, "view", name);
+    return result;
+}
+
+juce::var position(double beat, const TimeSignatureMap& signatures) {
+    const int bar = signatures.barAt(beat);
     auto result = object();
     put(result, "beat", beat);
     put(result, "bar", bar + 1);
-    put(result, "beatInBar", beat - startOfBar(api, bar) + 1.0);
+    put(result, "beatInBar", beat - signatures.barStart(bar) + 1.0);
     return result;
 }
 
@@ -86,10 +121,11 @@ HandlerResult clipImage(MagdaApi& api, const juce::var& input, ClipImageKind kin
     if (drawn->unreadable)
         return HandlerResult::fail(ErrorCode::InternalError,
                                    "clip " + juce::String(clipId) + "'s audio file cannot be read");
+    const auto signatures = api.project().getCurrentProjectInfo().timeSignatures();
     auto result = object();
     put(result, "clipId", clipId);
-    put(result, "start", position(api, request.startBeat));
-    put(result, "end", position(api, request.endBeat));
+    put(result, "start", position(request.startBeat, signatures));
+    put(result, "end", position(request.endBeat, signatures));
     put(result, "pending", drawn->pending);
     put(result, "image",
         ai::imagePayload(drawn->image, kind == ClipImageKind::Waveform ? "waveform" : "spectrogram",
@@ -123,9 +159,10 @@ HandlerResult timelineImage(MagdaApi& api, const juce::var& input, const Request
     if (!drawn)
         return noUi();
 
+    const auto signatures = api.project().getCurrentProjectInfo().timeSignatures();
     auto result = object();
-    put(result, "start", position(api, drawn->startBeat));
-    put(result, "end", position(api, drawn->endBeat));
+    put(result, "start", position(drawn->startBeat, signatures));
+    put(result, "end", position(drawn->endBeat, signatures));
     put(result, "trackRows", drawn->trackRows);
     put(result, "clipCount", drawn->clipCount);
     juce::Array<juce::var> pending;
@@ -158,6 +195,21 @@ HandlerResult uiScreenshot(MagdaApi& api, const juce::var& input, const RequestC
     put(result, "uncapturedWindowNames", missed);
     put(result, "images", images);
     return HandlerResult::unchanged(result);
+}
+
+HandlerResult viewGet(MagdaApi& api, const juce::var&, const RequestContext&) {
+    return HandlerResult::ok(viewJson(api));
+}
+
+HandlerResult viewSet(MagdaApi& api, const juce::var& input, const RequestContext&) {
+    const auto name = input["view"].toString();
+    const auto entry = std::ranges::find_if(
+        kViewNames, [&name](const auto& candidate) { return name == candidate.second; });
+    if (!api.view().setViewMode(entry->first))
+        return HandlerResult::fail(ErrorCode::Conflict,
+                                   "the current view has to be closed in MAGDA first");
+    // What is on screen is not project state, so the revision stays put.
+    return HandlerResult::unchanged(viewJson(api));
 }
 
 }  // namespace magda::remote::handlers

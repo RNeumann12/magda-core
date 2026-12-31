@@ -129,7 +129,6 @@ class TempoMap {
 
     /** Where a beat falls in the bar grid. */
     BarsAndBeats barsAndBeatsAt(double beat) const;
-    double barStartBeat(int bar) const;
 
     /**
      * @brief Where the signature at @p beat gives way to the next, or infinity.

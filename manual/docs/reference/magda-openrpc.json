@@ -3201,6 +3201,41 @@
             },
             "hasSaveTarget": {
               "type": "boolean"
+            },
+            "timeSignatureChanges": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "bar": {
+                    "type": "integer",
+                    "minimum": 2,
+                    "maximum": 2147483647
+                  },
+                  "numerator": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 32
+                  },
+                  "denominator": {
+                    "type": "integer",
+                    "enum": [
+                      1,
+                      2,
+                      4,
+                      8,
+                      16,
+                      32
+                    ]
+                  }
+                },
+                "required": [
+                  "bar",
+                  "numerator",
+                  "denominator"
+                ],
+                "additionalProperties": false
+              }
             }
           },
           "required": [
@@ -3218,7 +3253,8 @@
             "loopStartBeats",
             "loopEndBeats",
             "dirty",
-            "hasSaveTarget"
+            "hasSaveTarget",
+            "timeSignatureChanges"
           ],
           "additionalProperties": false
         }
@@ -3341,6 +3377,41 @@
             },
             "hasSaveTarget": {
               "type": "boolean"
+            },
+            "timeSignatureChanges": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "bar": {
+                    "type": "integer",
+                    "minimum": 2,
+                    "maximum": 2147483647
+                  },
+                  "numerator": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 32
+                  },
+                  "denominator": {
+                    "type": "integer",
+                    "enum": [
+                      1,
+                      2,
+                      4,
+                      8,
+                      16,
+                      32
+                    ]
+                  }
+                },
+                "required": [
+                  "bar",
+                  "numerator",
+                  "denominator"
+                ],
+                "additionalProperties": false
+              }
             }
           },
           "required": [
@@ -3358,7 +3429,8 @@
             "loopStartBeats",
             "loopEndBeats",
             "dirty",
-            "hasSaveTarget"
+            "hasSaveTarget",
+            "timeSignatureChanges"
           ],
           "additionalProperties": false
         }
@@ -3481,6 +3553,41 @@
             },
             "hasSaveTarget": {
               "type": "boolean"
+            },
+            "timeSignatureChanges": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "bar": {
+                    "type": "integer",
+                    "minimum": 2,
+                    "maximum": 2147483647
+                  },
+                  "numerator": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 32
+                  },
+                  "denominator": {
+                    "type": "integer",
+                    "enum": [
+                      1,
+                      2,
+                      4,
+                      8,
+                      16,
+                      32
+                    ]
+                  }
+                },
+                "required": [
+                  "bar",
+                  "numerator",
+                  "denominator"
+                ],
+                "additionalProperties": false
+              }
             }
           },
           "required": [
@@ -3498,7 +3605,8 @@
             "loopStartBeats",
             "loopEndBeats",
             "dirty",
-            "hasSaveTarget"
+            "hasSaveTarget",
+            "timeSignatureChanges"
           ],
           "additionalProperties": false
         }
@@ -3860,6 +3968,41 @@
             },
             "hasSaveTarget": {
               "type": "boolean"
+            },
+            "timeSignatureChanges": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "bar": {
+                    "type": "integer",
+                    "minimum": 2,
+                    "maximum": 2147483647
+                  },
+                  "numerator": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 32
+                  },
+                  "denominator": {
+                    "type": "integer",
+                    "enum": [
+                      1,
+                      2,
+                      4,
+                      8,
+                      16,
+                      32
+                    ]
+                  }
+                },
+                "required": [
+                  "bar",
+                  "numerator",
+                  "denominator"
+                ],
+                "additionalProperties": false
+              }
             }
           },
           "required": [
@@ -3877,7 +4020,8 @@
             "loopStartBeats",
             "loopEndBeats",
             "dirty",
-            "hasSaveTarget"
+            "hasSaveTarget",
+            "timeSignatureChanges"
           ],
           "additionalProperties": false
         }
@@ -4211,6 +4355,41 @@
             },
             "hasSaveTarget": {
               "type": "boolean"
+            },
+            "timeSignatureChanges": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "bar": {
+                    "type": "integer",
+                    "minimum": 2,
+                    "maximum": 2147483647
+                  },
+                  "numerator": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 32
+                  },
+                  "denominator": {
+                    "type": "integer",
+                    "enum": [
+                      1,
+                      2,
+                      4,
+                      8,
+                      16,
+                      32
+                    ]
+                  }
+                },
+                "required": [
+                  "bar",
+                  "numerator",
+                  "denominator"
+                ],
+                "additionalProperties": false
+              }
             }
           },
           "required": [
@@ -4228,7 +4407,8 @@
             "loopStartBeats",
             "loopEndBeats",
             "dirty",
-            "hasSaveTarget"
+            "hasSaveTarget",
+            "timeSignatureChanges"
           ],
           "additionalProperties": false
         }
@@ -4368,6 +4548,41 @@
             },
             "hasSaveTarget": {
               "type": "boolean"
+            },
+            "timeSignatureChanges": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "bar": {
+                    "type": "integer",
+                    "minimum": 2,
+                    "maximum": 2147483647
+                  },
+                  "numerator": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 32
+                  },
+                  "denominator": {
+                    "type": "integer",
+                    "enum": [
+                      1,
+                      2,
+                      4,
+                      8,
+                      16,
+                      32
+                    ]
+                  }
+                },
+                "required": [
+                  "bar",
+                  "numerator",
+                  "denominator"
+                ],
+                "additionalProperties": false
+              }
             }
           },
           "required": [
@@ -4385,7 +4600,8 @@
             "loopStartBeats",
             "loopEndBeats",
             "dirty",
-            "hasSaveTarget"
+            "hasSaveTarget",
+            "timeSignatureChanges"
           ],
           "additionalProperties": false
         }
@@ -4517,6 +4733,41 @@
             },
             "hasSaveTarget": {
               "type": "boolean"
+            },
+            "timeSignatureChanges": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "bar": {
+                    "type": "integer",
+                    "minimum": 2,
+                    "maximum": 2147483647
+                  },
+                  "numerator": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 32
+                  },
+                  "denominator": {
+                    "type": "integer",
+                    "enum": [
+                      1,
+                      2,
+                      4,
+                      8,
+                      16,
+                      32
+                    ]
+                  }
+                },
+                "required": [
+                  "bar",
+                  "numerator",
+                  "denominator"
+                ],
+                "additionalProperties": false
+              }
             }
           },
           "required": [
@@ -4534,7 +4785,8 @@
             "loopStartBeats",
             "loopEndBeats",
             "dirty",
-            "hasSaveTarget"
+            "hasSaveTarget",
+            "timeSignatureChanges"
           ],
           "additionalProperties": false
         }
@@ -4765,6 +5017,132 @@
       ],
       "x-access": "read",
       "x-required-scope": "read",
+      "x-transport-scoped": false
+    },
+    {
+      "name": "view.get",
+      "summary": "Get which view MAGDA's main window shows",
+      "paramStructure": "by-name",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "view": {
+              "type": "string",
+              "enum": [
+                "session",
+                "arrange",
+                "mix",
+                "master"
+              ]
+            }
+          },
+          "required": [
+            "view"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "errors": [
+        {
+          "$ref": "#/components/errors/validation_failed"
+        },
+        {
+          "$ref": "#/components/errors/internal_error"
+        },
+        {
+          "$ref": "#/components/errors/not_found"
+        },
+        {
+          "$ref": "#/components/errors/conflict"
+        },
+        {
+          "$ref": "#/components/errors/timeout"
+        },
+        {
+          "$ref": "#/components/errors/cancelled"
+        },
+        {
+          "$ref": "#/components/errors/too_many_requests"
+        },
+        {
+          "$ref": "#/components/errors/permission_denied"
+        }
+      ],
+      "x-access": "read",
+      "x-required-scope": "read",
+      "x-transport-scoped": false
+    },
+    {
+      "name": "view.set",
+      "summary": "Switch MAGDA's main window to the session, arrange or mix view",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "view",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "enum": [
+              "session",
+              "arrange",
+              "mix"
+            ],
+            "maxLength": 16384
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "view": {
+              "type": "string",
+              "enum": [
+                "session",
+                "arrange",
+                "mix",
+                "master"
+              ]
+            }
+          },
+          "required": [
+            "view"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "errors": [
+        {
+          "$ref": "#/components/errors/validation_failed"
+        },
+        {
+          "$ref": "#/components/errors/internal_error"
+        },
+        {
+          "$ref": "#/components/errors/not_found"
+        },
+        {
+          "$ref": "#/components/errors/conflict"
+        },
+        {
+          "$ref": "#/components/errors/timeout"
+        },
+        {
+          "$ref": "#/components/errors/cancelled"
+        },
+        {
+          "$ref": "#/components/errors/too_many_requests"
+        },
+        {
+          "$ref": "#/components/errors/permission_denied"
+        }
+      ],
+      "x-access": "write",
+      "x-required-scope": "edit",
       "x-transport-scoped": false
     },
     {
@@ -13671,6 +14049,82 @@
           },
           "required": [
             "accepted"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "errors": [
+        {
+          "$ref": "#/components/errors/validation_failed"
+        },
+        {
+          "$ref": "#/components/errors/internal_error"
+        },
+        {
+          "$ref": "#/components/errors/not_found"
+        },
+        {
+          "$ref": "#/components/errors/conflict"
+        },
+        {
+          "$ref": "#/components/errors/timeout"
+        },
+        {
+          "$ref": "#/components/errors/cancelled"
+        },
+        {
+          "$ref": "#/components/errors/too_many_requests"
+        },
+        {
+          "$ref": "#/components/errors/permission_denied"
+        }
+      ],
+      "x-access": "write",
+      "x-required-scope": "edit",
+      "x-transport-scoped": false
+    },
+    {
+      "name": "tracks.duplicate",
+      "summary": "Duplicate a track next to it, with its clips and devices unless told to leave them out",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "trackId",
+          "required": true,
+          "schema": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647
+          }
+        },
+        {
+          "name": "content",
+          "required": false,
+          "schema": {
+            "type": "boolean"
+          }
+        },
+        {
+          "name": "devices",
+          "required": false,
+          "schema": {
+            "type": "boolean"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "trackId": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2147483647
+            }
+          },
+          "required": [
+            "trackId"
           ],
           "additionalProperties": false
         }
@@ -61259,6 +61713,96 @@
       "x-transport-scoped": false
     },
     {
+      "name": "project.setTimeSignatureChanges",
+      "summary": "Set the time signature changes after bar 1, each on a bar line, replacing all of them",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "changes",
+          "required": true,
+          "schema": {
+            "type": "array",
+            "maxItems": 4096,
+            "items": {
+              "type": "object",
+              "properties": {
+                "bar": {
+                  "type": "integer",
+                  "minimum": 2,
+                  "maximum": 1000000
+                },
+                "numerator": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 16
+                },
+                "denominator": {
+                  "type": "integer",
+                  "enum": [
+                    1,
+                    2,
+                    4,
+                    8,
+                    16
+                  ]
+                }
+              },
+              "required": [
+                "bar",
+                "numerator",
+                "denominator"
+              ],
+              "additionalProperties": false
+            }
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "accepted": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "accepted"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "errors": [
+        {
+          "$ref": "#/components/errors/validation_failed"
+        },
+        {
+          "$ref": "#/components/errors/internal_error"
+        },
+        {
+          "$ref": "#/components/errors/not_found"
+        },
+        {
+          "$ref": "#/components/errors/conflict"
+        },
+        {
+          "$ref": "#/components/errors/timeout"
+        },
+        {
+          "$ref": "#/components/errors/cancelled"
+        },
+        {
+          "$ref": "#/components/errors/too_many_requests"
+        },
+        {
+          "$ref": "#/components/errors/permission_denied"
+        }
+      ],
+      "x-access": "write",
+      "x-required-scope": "edit",
+      "x-transport-scoped": false
+    },
+    {
       "name": "proposals.propose",
       "summary": "Propose batch.apply steps for the user to apply or decline; nothing changes until they apply it, as one undo step under your name. One proposal waits at a time",
       "paramStructure": "by-name",
@@ -61894,13 +62438,17 @@
             "positionBeats": {
               "type": "number",
               "minimum": 0
+            },
+            "metronomeEnabled": {
+              "type": "boolean"
             }
           },
           "required": [
             "playing",
             "recording",
             "loopEnabled",
-            "positionBeats"
+            "positionBeats",
+            "metronomeEnabled"
           ],
           "additionalProperties": false
         }
@@ -61957,13 +62505,17 @@
             "positionBeats": {
               "type": "number",
               "minimum": 0
+            },
+            "metronomeEnabled": {
+              "type": "boolean"
             }
           },
           "required": [
             "playing",
             "recording",
             "loopEnabled",
-            "positionBeats"
+            "positionBeats",
+            "metronomeEnabled"
           ],
           "additionalProperties": false
         }
@@ -62020,13 +62572,17 @@
             "positionBeats": {
               "type": "number",
               "minimum": 0
+            },
+            "metronomeEnabled": {
+              "type": "boolean"
             }
           },
           "required": [
             "playing",
             "recording",
             "loopEnabled",
-            "positionBeats"
+            "positionBeats",
+            "metronomeEnabled"
           ],
           "additionalProperties": false
         }
@@ -62091,13 +62647,17 @@
             "positionBeats": {
               "type": "number",
               "minimum": 0
+            },
+            "metronomeEnabled": {
+              "type": "boolean"
             }
           },
           "required": [
             "playing",
             "recording",
             "loopEnabled",
-            "positionBeats"
+            "positionBeats",
+            "metronomeEnabled"
           ],
           "additionalProperties": false
         }
@@ -62162,13 +62722,92 @@
             "positionBeats": {
               "type": "number",
               "minimum": 0
+            },
+            "metronomeEnabled": {
+              "type": "boolean"
             }
           },
           "required": [
             "playing",
             "recording",
             "loopEnabled",
-            "positionBeats"
+            "positionBeats",
+            "metronomeEnabled"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "errors": [
+        {
+          "$ref": "#/components/errors/validation_failed"
+        },
+        {
+          "$ref": "#/components/errors/internal_error"
+        },
+        {
+          "$ref": "#/components/errors/not_found"
+        },
+        {
+          "$ref": "#/components/errors/conflict"
+        },
+        {
+          "$ref": "#/components/errors/timeout"
+        },
+        {
+          "$ref": "#/components/errors/cancelled"
+        },
+        {
+          "$ref": "#/components/errors/too_many_requests"
+        },
+        {
+          "$ref": "#/components/errors/permission_denied"
+        }
+      ],
+      "x-access": "write",
+      "x-required-scope": "transport",
+      "x-transport-scoped": false
+    },
+    {
+      "name": "transport.setMetronomeEnabled",
+      "summary": "Turn the metronome on or off",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "enabled",
+          "required": true,
+          "schema": {
+            "type": "boolean"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "playing": {
+              "type": "boolean"
+            },
+            "recording": {
+              "type": "boolean"
+            },
+            "loopEnabled": {
+              "type": "boolean"
+            },
+            "positionBeats": {
+              "type": "number",
+              "minimum": 0
+            },
+            "metronomeEnabled": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "playing",
+            "recording",
+            "loopEnabled",
+            "positionBeats",
+            "metronomeEnabled"
           ],
           "additionalProperties": false
         }
@@ -62234,13 +62873,17 @@
             "positionBeats": {
               "type": "number",
               "minimum": 0
+            },
+            "metronomeEnabled": {
+              "type": "boolean"
             }
           },
           "required": [
             "playing",
             "recording",
             "loopEnabled",
-            "positionBeats"
+            "positionBeats",
+            "metronomeEnabled"
           ],
           "additionalProperties": false
         }
@@ -62314,13 +62957,17 @@
             "positionBeats": {
               "type": "number",
               "minimum": 0
+            },
+            "metronomeEnabled": {
+              "type": "boolean"
             }
           },
           "required": [
             "playing",
             "recording",
             "loopEnabled",
-            "positionBeats"
+            "positionBeats",
+            "metronomeEnabled"
           ],
           "additionalProperties": false
         }
@@ -71203,6 +71850,7 @@
                     "tracks.create",
                     "tracks.update",
                     "tracks.delete",
+                    "tracks.duplicate",
                     "tracks.restore",
                     "clips.createMidi",
                     "clips.addMidiEvents",
@@ -71253,6 +71901,7 @@
                     "master.update",
                     "project.setTempo",
                     "project.setTimeSignature",
+                    "project.setTimeSignatureChanges",
                     "racks.remove",
                     "chains.remove",
                     "chains.update",
@@ -71716,13 +72365,17 @@
                 "positionBeats": {
                   "type": "number",
                   "minimum": 0
+                },
+                "metronomeEnabled": {
+                  "type": "boolean"
                 }
               },
               "required": [
                 "playing",
                 "recording",
                 "loopEnabled",
-                "positionBeats"
+                "positionBeats",
+                "metronomeEnabled"
               ],
               "additionalProperties": false
             },
@@ -78936,7 +79589,7 @@
           "schema": {
             "type": "array",
             "minItems": 1,
-            "maxItems": 11,
+            "maxItems": 13,
             "items": {
               "type": "string",
               "enum": [
@@ -78949,6 +79602,8 @@
                 "session",
                 "automation",
                 "jobs",
+                "focused",
+                "view",
                 "meters",
                 "playhead"
               ],
@@ -79063,7 +79718,7 @@
           "schema": {
             "type": "array",
             "minItems": 1,
-            "maxItems": 11,
+            "maxItems": 13,
             "items": {
               "type": "string",
               "enum": [
@@ -79076,6 +79731,8 @@
                 "session",
                 "automation",
                 "jobs",
+                "focused",
+                "view",
                 "meters",
                 "playhead"
               ],
@@ -79208,7 +79865,7 @@
           "schema": {
             "type": "array",
             "minItems": 1,
-            "maxItems": 11,
+            "maxItems": 13,
             "items": {
               "type": "string",
               "enum": [
@@ -79221,6 +79878,8 @@
                 "session",
                 "automation",
                 "jobs",
+                "focused",
+                "view",
                 "meters",
                 "playhead"
               ],

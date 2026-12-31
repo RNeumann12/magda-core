@@ -1537,6 +1537,25 @@ HandlerResult projectSetTimeSignature(MagdaApi& api, const juce::var& input,
     return HandlerResult::ok(projectStatus(api.project()));
 }
 
+HandlerResult projectSetTimeSignatureChanges(MagdaApi& api, const juce::var& input,
+                                             const RequestContext&) {
+    std::vector<ProjectTimeSignatureChange> changes;
+    for (const auto& item : *input["changes"].getArray()) {
+        const int bar = readInt(item, "bar");
+        if (std::ranges::contains(changes, bar, &ProjectTimeSignatureChange::bar))
+            return HandlerResult::fail(ErrorCode::ValidationFailed,
+                                       "bar " + juce::String(bar) + " is listed twice");
+        changes.push_back({bar, readInt(item, "numerator"), readInt(item, "denominator")});
+    }
+    auto* result = new juce::DynamicObject();
+    result->setProperty("accepted", true);
+    changes = normalizedTimeSignatureChanges(std::move(changes));
+    if (changes == api.project().getCurrentProjectInfo().timeSignatureChanges)
+        return HandlerResult::unchanged(result);
+    runCommand<SetTimeSignatureChangesCommand>(api, api.project(), std::move(changes));
+    return HandlerResult::ok(result);
+}
+
 HandlerResult projectSetLoopRange(MagdaApi& api, const juce::var& input, const RequestContext&) {
     const auto startBeats = readDouble(input, "startBeat");
     const auto endBeats = readDouble(input, "endBeat");
@@ -2145,6 +2164,22 @@ HandlerResult tracksDelete(MagdaApi& api, const juce::var& input, const RequestC
         return notFound("track", trackId);
     runCommand<DeleteTrackCommand>(api, trackId);
     return HandlerResult::ok(acceptedResult());
+}
+
+HandlerResult tracksDuplicate(MagdaApi& api, const juce::var& input, const RequestContext&) {
+    const auto trackId = static_cast<TrackId>(static_cast<int>(input["trackId"]));
+    if (api.tracks().getTrack(trackId) == nullptr)
+        return notFound("track", trackId);
+    const bool content = input.getProperty("content", true);
+    const bool devices = input.getProperty("devices", true);
+    const auto id = runCommandAndRead<DuplicateTrackCommand>(
+        api, [](const DuplicateTrackCommand& command) { return command.getDuplicatedTrackId(); },
+        trackId, content, devices);
+    if (id == INVALID_TRACK_ID)
+        return HandlerResult::fail(ErrorCode::InternalError, "track duplication failed");
+    auto* result = new juce::DynamicObject();
+    result->setProperty("trackId", id);
+    return HandlerResult::ok(juce::var(result));
 }
 
 HandlerResult routingListEndpoints(MagdaApi& api, const juce::var&, const RequestContext&) {
@@ -4256,6 +4291,12 @@ HandlerResult transportSetRecording(MagdaApi& api, const juce::var& input, const
 HandlerResult transportSetLoopEnabled(MagdaApi& api, const juce::var& input,
                                       const RequestContext&) {
     api.transport().setLoopEnabled(static_cast<bool>(input["enabled"]));
+    return HandlerResult::ok(toJson(makeTransportDto(api)));
+}
+
+HandlerResult transportSetMetronomeEnabled(MagdaApi& api, const juce::var& input,
+                                           const RequestContext&) {
+    api.transport().setMetronomeEnabled(static_cast<bool>(input["enabled"]));
     return HandlerResult::ok(toJson(makeTransportDto(api)));
 }
 

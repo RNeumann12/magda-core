@@ -35,8 +35,9 @@ enum class TrackBounceTarget;
 class CurrentEditToolButton;
 struct ProjectInfo;
 class SongNavigatorPanel;
-class MasterAutomationHeaderPanel;
-class MasterAutomationContentPanel;
+enum class PinnedBand;
+class PinnedAutomationHeaderPanel;
+class PinnedAutomationContentPanel;
 class LevelMeter;
 
 class MainView : public juce::Component,
@@ -94,7 +95,8 @@ class MainView : public juce::Component,
     std::function<void(bool, int, int, bool)>
         onGridQuantizeChanged;                   // (autoGrid, numerator, denominator, isBars)
     std::function<void(double)> onTempoChanged;  // (bpm)
-    std::function<void(int, int)> onTimeSignatureChanged;     // (numerator, denominator)
+    std::function<void(const TimeSignatureMap&)> onTimeSignatureChanged;
+    std::function<void(TimeSignatureChanges)> onTimeSignatureChangesEdited;  // In the ruler
     std::function<void(ClipId)> onClipRenderRequested;        // Render clip to new file
     std::function<void()> onRenderTimeSelectionRequested;     // Render time selection
     std::function<void()> onTrackChainRequested;              // A track header was double-clicked
@@ -213,13 +215,22 @@ class MainView : public juce::Component,
     bool trackAreaReplaced() const;
     int masterStripHeight = MIN_MASTER_STRIP_HEIGHT;
 
-    // Master automation band: a pinned strip directly above the master strip
-    // hosting the master channel's automation lanes (issue #1482). Fixed-width
-    // header column + a horizontally scroll-synced content viewport.
-    std::unique_ptr<MasterAutomationHeaderPanel> masterAutomationHeaderPanel;
-    std::unique_ptr<juce::Viewport> masterAutomationViewport;
-    std::unique_ptr<MasterAutomationContentPanel> masterAutomationContentPanel;
-    int masterAutomationHeight = 0;  // computed band height; 0 collapses the band
+    // Automation lanes that stay put while the tracks scroll: tempo under the ruler,
+    // the master's own above the master strip (issue #1482).
+    struct AutomationBand {
+        std::unique_ptr<PinnedAutomationHeaderPanel> header;
+        std::unique_ptr<juce::Viewport> viewport;
+        std::unique_ptr<PinnedAutomationContentPanel> content;
+        int height = 0;  // 0 collapses the band
+    };
+    struct AutomationBandArea {
+        juce::Rectangle<int> header;
+        juce::Rectangle<int> content;
+    };
+    AutomationBand tempoBand_;
+    AutomationBand masterBand_;
+    void createAutomationBand(AutomationBand& band, PinnedBand kind);
+    void layoutAutomationBand(AutomationBand& band, const AutomationBandArea& area);
     ViewMode currentViewMode_ = ViewMode::Arrange;
     bool masterVisible_ = true;
 
@@ -311,8 +322,8 @@ class MainView : public juce::Component,
         juce::Rectangle<int> masterOutputArea;  ///< the master row's part of the I/O column
         juce::Rectangle<int> masterContentArea;
         juce::Rectangle<int> masterHeightButtonsArea;
-        juce::Rectangle<int> masterAutomationHeaderArea;
-        juce::Rectangle<int> masterAutomationContentArea;
+        AutomationBandArea tempoBand;
+        AutomationBandArea masterBand;
         juce::Rectangle<int> auxHeadersArea;
         juce::Rectangle<int> auxContentArea;
         juce::Rectangle<int> auxScrollBarArea;

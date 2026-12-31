@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "../../interaction/ArrangementHitTester.hpp"
+#include "../../interaction/SnapBypass.hpp"
 #include "../../layout/LayoutConfig.hpp"
 #include "../../state/TimelineController.hpp"
 #include "../../state/TrackRowExtensions.hpp"
@@ -155,7 +156,6 @@ class TrackContentPanel : public juce::Component,
     double getTempo() const {
         return tempoBPM;
     }
-    void setTimeSignature(int numerator, int denominator);
 
     // Get total height of all tracks
     int getTotalTracksHeight() const;
@@ -242,11 +242,13 @@ class TrackContentPanel : public juce::Component,
     std::function<void()> onClipDragOverlayRepaint;
     std::function<double(double)>
         snapBeatsToGrid;  // Callback to snap beats to grid (provided by MainView)
-    std::function<double()>
-        getGridSpacingBeats;  // Returns current grid spacing in beats (for line stamp tool)
+    std::function<double(double atBeat)> getGridSpacingBeats;  // Length of the grid cell at atBeat
     // Multi-clip drag methods (public for ClipComponent access)
     void startMultiClipDrag(ClipId anchorClipId, const juce::Point<int>& startPos);
-    void updateMultiClipDrag(const juce::Point<int>& currentPos);
+    void updateMultiClipDrag(const juce::Point<int>& currentPos, bool snaps = true);
+    bool isCopyingMultipleClips() const {
+        return isMovingMultipleClips_ && isMultiClipDuplicating_;
+    }
     /// @p keepsOverlap: Cmd at the drop, so what the clips land on is kept (#3664).
     void finishMultiClipDrag(bool keepsOverlap = false);
 
@@ -372,8 +374,7 @@ class TrackContentPanel : public juce::Component,
     // Time display mode and tempo (for grid drawing)
     TimeDisplayMode displayMode = TimeDisplayMode::BarsBeats;
     double tempoBPM = DEFAULT_BPM;
-    int timeSignatureNumerator = DEFAULT_TIME_SIGNATURE_NUMERATOR;
-    int timeSignatureDenominator = DEFAULT_TIME_SIGNATURE_DENOMINATOR;
+    TimeSignatureMap timeSignatures_;
     std::vector<TimelineMarker> markers_;
 
     // Repaint only the visible viewport area (avoids invalidating 65000+ px at high zoom)
@@ -437,6 +438,7 @@ class TrackContentPanel : public juce::Component,
     bool needsSplitOnFirstDrag_ = false;
     /// The copy-drag modifier turns a selection move into a copy of the selected slice (#3308).
     bool isCopyingSelection_ = false;
+    interaction::SnapBypass snapBypass_;
     void splitClipsAtSelectionBoundaries();
     void captureClipsInTimeSelection();
     void moveClipsWithTimeSelection(double deltaBeats);
@@ -475,6 +477,8 @@ class TrackContentPanel : public juce::Component,
     // the move/resize-selection drag and return true. Works in either track zone
     // so the selected portion of a clip can be grabbed and dragged to trim it.
     bool tryBeginTimeSelectionGrab(const juce::MouseEvent& event);
+    /// Drag the grabbed edge of the time selection to the mouse. Clips stay as they are.
+    void resizeTimeSelection(const juce::MouseEvent& event);
 
     // Clip management
     std::vector<std::unique_ptr<ClipComponent>> clipComponents_;

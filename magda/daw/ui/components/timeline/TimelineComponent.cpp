@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <ranges>
+#include <utility>
 
 #include "../../themes/ActiveTheme.hpp"
 #include "../../themes/CursorManager.hpp"
@@ -13,10 +15,7 @@
 #include "LoopStripRenderer.hpp"
 #include "core/GestureRouter.hpp"
 #include "core/TempoUtils.hpp"
-#include "core/TrackManager.hpp"
-#include "engine/AudioEngine.hpp"
 #include "project/ProjectManager.hpp"
-#include "ui/state/MixedMeterGrid.hpp"
 
 namespace magda {
 
@@ -41,6 +40,18 @@ juce::Rectangle<int> getVisibleRect(const juce::Graphics& g, int componentWidth,
     return {left, y, right - left, height};
 }
 
+/// The punch line in the loop row, below the loop bar.
+constexpr int kPunchCentre = 7;
+constexpr int kDiamondRadius = 3;
+
+/// How near a change's bar number another label may come, and the room its dot takes.
+constexpr int kChangeLabelClearance = 24;
+constexpr int kSignatureDotSpace = 8;
+
+juce::String signatureText(int numerator, int denominator) {
+    return juce::String(numerator) + "/" + juce::String(denominator);
+}
+
 bool isXVisible(const juce::Graphics& g, int componentWidth, int x) {
     auto visibleX = getVisibleXRange(g, componentWidth);
     return x >= visibleX.getStart() && x <= visibleX.getEnd();
@@ -60,6 +71,18 @@ TimelineComponent::TimelineComponent() {
 
     // Arrangement sections are empty by default - can be added via addSectionBeats()
     arrangementLocked = true;
+
+    signatureEditor_.setComponentID("timeSignatureEditor");
+    signatureEditor_.setJustification(juce::Justification::centred);
+    signatureEditor_.setSelectAllWhenFocused(true);
+    signatureEditor_.setInputRestrictions(5, "0123456789/");
+    signatureEditor_.onReturnKey = [this] { commitSignatureEditor(); };
+    signatureEditor_.onEscapeKey = [this] { closeSignatureEditor(); };
+    signatureEditor_.onFocusLost = [this] {
+        if (editedChangeBar_ != 0 && !commitSignatureEditor())
+            closeSignatureEditor();
+    };
+    addChildComponent(signatureEditor_);
 }
 
 TimelineComponent::~TimelineComponent() = default;
@@ -76,8 +99,7 @@ void TimelineComponent::setController(TimelineController* controller) {
         playheadPositionBeats = state.playhead.getCurrentPositionBeats();
         displayMode = state.display.timeDisplayMode;
         tempoBPM = state.tempo.bpm;
-        timeSignatureNumerator = state.tempo.timeSignatureNumerator;
-        timeSignatureDenominator = state.tempo.timeSignatureDenominator;
+        timeSignatures_ = state.tempo.timeSignatures();
         snapEnabled = state.display.snapEnabled;
         arrangementLocked = state.display.arrangementLocked;
         gridQuantize = state.display.gridQuantize;
@@ -91,6 +113,8 @@ void TimelineComponent::setController(TimelineController* controller) {
 
         // Initialize loop interaction helper
         initLoopInteraction();
+
+        punch_ = state.punch;
 
         // Sync time selection (only if visually active)
         if (state.selection.isVisuallyActive()) {
@@ -125,6 +149,12 @@ void TimelineComponent::timelineStateChanged(const TimelineState& state, ChangeF
         } else {
             loopInteraction_.setLoopRange(-1.0, -1.0, false);
         }
+        needsRepaint = true;
+    }
+
+    // Compared, since a new timeline length moves punch without the Punch flag.
+    if (punch_ != state.punch) {
+        punch_ = state.punch;
         needsRepaint = true;
     }
 
@@ -172,11 +202,27 @@ void TimelineComponent::timelineStateChanged(const TimelineState& state, ChangeF
     if (hasFlag(changes, ChangeFlags::Playhead))
         playheadPositionBeats = state.playhead.getCurrentPositionBeats();
     tempoBPM = state.tempo.bpm;
-    timeSignatureNumerator = state.tempo.timeSignatureNumerator;
-    timeSignatureDenominator = state.tempo.timeSignatureDenominator;
+    if (hasFlag(changes, ChangeFlags::Tempo)) {
+        auto signatures = state.tempo.timeSignatures();
+        // Another project can have the same signatures.
+        if (signatures != timeSignatures_ || hasFlag(changes, ChangeFlags::Project)) {
+            ++changesRevision_;
+            closeSignatureEditor();
+            if (!isDraggingChange_)
+                pressedChangeBar_ = 0;
+        }
+        if (isDraggingChange_ && state.tempo.movingChangeBar == 0) {
+            pressedChangeBar_ = 0;
+            isDraggingChange_ = false;
+        }
+        timeSignatures_ = std::move(signatures);
+        needsRepaint = true;
+    }
 
-    if (needsRepaint)
+    if (needsRepaint) {
+        placeSignatureEditor();
         repaint();
+    }
 }
 
 void TimelineComponent::paint(juce::Graphics& g) {
@@ -224,6 +270,7 @@ void TimelineComponent::paint(juce::Graphics& g) {
 
     // Draw time markers (in time ruler section) - ON TOP of loop region
     drawTimeMarkers(g);
+    drawTimeSignatureChanges(g);
 
     // Draw separator line between arrangement and time ruler only when the
     // optional arrangement strip has visible height.
@@ -239,8 +286,8 @@ void TimelineComponent::paint(juce::Graphics& g) {
     // clean bar in the range row directly beneath the loop.
     drawTimeSelection(g);
 
-    // Draw loop marker flags on top (bright glowing endpoint caps)
     drawLoopMarkerFlags(g);
+    drawPunchLine(g);
 
     // Note: Playhead is now drawn by MainView's unified playhead component
 }
@@ -248,6 +295,7 @@ void TimelineComponent::paint(juce::Graphics& g) {
 void TimelineComponent::resized() {
     // The loop row is measured from the bottom, so a new height moves it.
     initLoopInteraction();
+    placeSignatureEditor();
 }
 
 void TimelineComponent::setTimelineLengthBeats(double lengthBeats) {
@@ -284,39 +332,46 @@ void TimelineComponent::setTempo(double bpm) {
     tempoBPM = clampBpm(bpm);
 }
 
-void TimelineComponent::setTimeSignature(int numerator, int denominator) {
-    timeSignatureNumerator = clampTimeSignatureValue(numerator);
-    timeSignatureDenominator = clampTimeSignatureValue(denominator);
-    repaint();
-}
-
 juce::String TimelineComponent::getTooltip() {
     const auto& layout = LayoutConfig::getInstance();
     const auto at = getMouseXYRelative();
     if (at.y <= layout.chordRowHeight + layout.arrangementBarHeight)
         return {};
+    if (changeBarAt(at) != 0)
+        return "Time signature change. Double-click to edit it. Drag to move it to another bar. "
+               "Right-click to delete it.";
 
+    const juce::String add = showsTimeSignatureChanges()
+                                 ? "Right-click to add a marker or time signature, or set the "
+                                   "punch range."
+                                 : "Right-click to add a marker or set the punch range.";
     const auto rows = rulerRows();
     if (at.y >= rows.playheadTop)
-        return "Click to move the playhead. Drag to select a time range on all tracks. Right-click "
-               "to add a marker or set the punch range.";
+        return "Click to move the playhead. Drag to select a time range on all tracks. " + add;
+    if (punchPartAt(at) != PunchPart::None)
+        return "Punch: drag a diamond to move it, or drag the line to move both ends.";
     if (at.y >= rows.loopTop && at.y < rows.loopBottom &&
         loopInteraction_.getCursor(at.x, at.y) != juce::MouseCursor::NormalCursor)
         return "Loop: drag an end to change its length, or drag the bar to move it.";
-    return "Click to move the playhead. Drag up or down to zoom. Double-click to zoom to the loop. "
-           "Right-click to add a marker or set the punch range.";
+    return "Click to move the playhead. Drag up or down to zoom. Double-click to zoom to the "
+           "loop. " +
+           add;
 }
 
 void TimelineComponent::mouseDown(const juce::MouseEvent& event) {
-    // Give keyboard focus to viewport so shortcuts work after clicking timeline
-    // Timeline is inside a viewport, so we need to go up to find a focusable parent
-    auto* parent = getParentComponent();
-    while (parent != nullptr) {
-        if (parent->getWantsKeyboardFocus()) {
-            parent->grabKeyboardFocus();
-            break;
+    focusArrangement();
+
+    const int changeBar = changeBarAt(event.getPosition());
+    if (changeBar != 0) {
+        if (event.mods.isPopupMenu()) {
+            showTimeSignatureChangeMenu(changeBar, event.getScreenPosition());
+        } else {
+            isChangePress_ = true;
+            pressedChangeBar_ = changeBar;
+            changesAtPress_ = timeSignatureChanges();
+            mouseDownX = event.x;
         }
-        parent = parent->getParentComponent();
+        return;
     }
 
     // Right-click anywhere on the ruler: add a marker or move a punch edge to
@@ -331,41 +386,55 @@ void TimelineComponent::mouseDown(const juce::MouseEvent& event) {
             return std::abs(m.positionBeats - beats) <= 1e-6;
         });
 
-        enum MenuId { IdAddMarker = 1, IdPunchIn, IdPunchOut };
+        // A signature starts with the clicked bar. Bar 1's is the project's own, set in the
+        // transport bar.
+        const int bar = timeSignatures_.barAt(pixelToBeats(event.x)) + 1;
+        const auto changes = timeSignatureChanges();
+        const bool canAddSignature = showsTimeSignatureChanges() && bar > 1 &&
+                                     timeSignatures_.barStart(bar - 1) < getTimelineLengthBeats() &&
+                                     changeOnBar(changes, bar) == nullptr;
+
+        enum MenuId { IdAddMarker = 1, IdAddSignature, IdPunchIn, IdPunchOut };
         juce::PopupMenu menu;
         if (!markerHere)
             menu.addItem(IdAddMarker, "Add Marker");
+        if (canAddSignature)
+            menu.addItem(IdAddSignature, "Add Time Signature at Bar " + juce::String(bar));
         menu.addItem(IdPunchIn, "Set Punch In Here");
         menu.addItem(IdPunchOut, "Set Punch Out Here");
-        menu.showMenuAsync(
-            juce::PopupMenu::Options().withTargetScreenArea(
-                {event.getScreenX(), event.getScreenY(), 1, 1}),
-            [safeThis = juce::Component::SafePointer<TimelineComponent>(this), beats](int result) {
-                auto* tc = safeThis != nullptr ? safeThis->getController() : nullptr;
-                if (tc == nullptr)
-                    return;
-                // The other edge stays where it is when it is on the right side
-                // of the click, otherwise it sits a bar away. Setting a range
-                // with neither toggle on arms both, so the other one is put back.
-                const auto punch = tc->getState().punch;
-                const double bar = safeThis->getBeatsPerBar();
-                if (result == IdAddMarker) {
-                    tc->dispatch(AddMarkerBeatsEvent{beats});
-                } else if (result == IdPunchIn) {
-                    const double end =
-                        punch.isValid() && punch.endBeats > beats ? punch.endBeats : beats + bar;
-                    tc->dispatch(SetPunchRegionBeatsEvent{beats, end});
-                    tc->dispatch(SetPunchInEnabledEvent{true});
-                    tc->dispatch(SetPunchOutEnabledEvent{punch.punchOutEnabled});
-                } else if (result == IdPunchOut) {
-                    const double start = punch.isValid() && punch.startBeats < beats
-                                             ? punch.startBeats
-                                             : juce::jmax(0.0, beats - bar);
-                    tc->dispatch(SetPunchRegionBeatsEvent{start, beats});
-                    tc->dispatch(SetPunchOutEnabledEvent{true});
-                    tc->dispatch(SetPunchInEnabledEvent{punch.punchInEnabled});
-                }
-            });
+        menu.showMenuAsync(juce::PopupMenu::Options().withTargetScreenArea(
+                               {event.getScreenX(), event.getScreenY(), 1, 1}),
+                           [safeThis = juce::Component::SafePointer<TimelineComponent>(this), beats,
+                            bar, revision = changesRevision_](int result) {
+                               auto* tc = safeThis != nullptr ? safeThis->getController() : nullptr;
+                               if (tc == nullptr)
+                                   return;
+                               // The other edge stays where it is when it is on the right side
+                               // of the click, otherwise it sits a bar away. Setting a range
+                               // with neither toggle on arms both, so the other one is put back.
+                               const auto punch = tc->getState().punch;
+                               const double barLength = tc->getState().tempo.barLengthAt(beats);
+                               if (result == IdAddMarker) {
+                                   tc->dispatch(AddMarkerBeatsEvent{beats});
+                               } else if (result == IdAddSignature) {
+                                   if (safeThis->changesRevision_ == revision)
+                                       safeThis->editTimeSignatureAt(bar);
+                               } else if (result == IdPunchIn) {
+                                   const double end = punch.isValid() && punch.endBeats > beats
+                                                          ? punch.endBeats
+                                                          : beats + barLength;
+                                   tc->dispatch(SetPunchRegionBeatsEvent{beats, end});
+                                   tc->dispatch(SetPunchInEnabledEvent{true});
+                                   tc->dispatch(SetPunchOutEnabledEvent{punch.punchOutEnabled});
+                               } else if (result == IdPunchOut) {
+                                   const double start = punch.isValid() && punch.startBeats < beats
+                                                            ? punch.startBeats
+                                                            : juce::jmax(0.0, beats - barLength);
+                                   tc->dispatch(SetPunchRegionBeatsEvent{start, beats});
+                                   tc->dispatch(SetPunchOutEnabledEvent{true});
+                                   tc->dispatch(SetPunchInEnabledEvent{punch.punchInEnabled});
+                               }
+                           });
         return;
     }
 
@@ -396,6 +465,12 @@ void TimelineComponent::mouseDown(const juce::MouseEvent& event) {
     // The strip beneath the loop marker area: dragging here selects a time range
     // across ALL tracks (all clips) via onRulerTimeSelectionChanged.
     bool inAllTracksSelectionStrip = event.y >= rows.playheadTop && event.y <= timeRulerEnd;
+
+    draggedPunch_ = punchPartAt(event.getPosition());
+    if (draggedPunch_ != PunchPart::None) {
+        punchAtPress_ = punch_;
+        return;
+    }
 
     // Check for loop marker dragging — only within the loop row.
     if (event.y >= rows.loopTop && event.y < rows.loopBottom) {
@@ -465,7 +540,17 @@ void TimelineComponent::mouseDown(const juce::MouseEvent& event) {
     // Zone 3: Empty area - prepare for zoom dragging
 }
 
+void TimelineComponent::mouseExit(const juce::MouseEvent&) {
+    setHoveredChange(0);
+}
+
 void TimelineComponent::mouseMove(const juce::MouseEvent& event) {
+    setHoveredChange(changeBarAt(event.getPosition()));
+    if (hoveredChangeBar_ != 0) {
+        setMouseCursor(juce::MouseCursor::DraggingHandCursor);
+        return;
+    }
+
     // Update cursor based on zone
     auto& layout = LayoutConfig::getInstance();
     int chordHeight = layout.chordRowHeight;
@@ -490,6 +575,12 @@ void TimelineComponent::mouseMove(const juce::MouseEvent& event) {
         }
         setMouseCursor(juce::MouseCursor::NormalCursor);
     } else {
+        if (const auto part = punchPartAt(event.getPosition()); part != PunchPart::None) {
+            setMouseCursor(part == PunchPart::Line ? juce::MouseCursor::DraggingHandCursor
+                                                   : juce::MouseCursor::LeftRightResizeCursor);
+            return;
+        }
+
         // In time ruler area — check loop markers only within the loop strip
         if (event.y >= loopStripTop && event.y < tickAreaTop) {
             auto loopCursor = loopInteraction_.getCursor(event.x, event.y);
@@ -515,6 +606,16 @@ void TimelineComponent::mouseMove(const juce::MouseEvent& event) {
 }
 
 void TimelineComponent::mouseDrag(const juce::MouseEvent& event) {
+    if (isChangePress_) {
+        dragTimeSignatureChange(event);
+        return;
+    }
+
+    if (draggedPunch_ != PunchPart::None) {
+        dragPunch(event);
+        return;
+    }
+
     // Handle time selection dragging first
     if (isDraggingTimeSelection) {
         double currentBeats = pixelToBeats(event.x);
@@ -660,6 +761,11 @@ void TimelineComponent::mouseDrag(const juce::MouseEvent& event) {
 }
 
 void TimelineComponent::mouseDoubleClick(const juce::MouseEvent& event) {
+    if (const int bar = changeBarAt(event.getPosition()); bar != 0) {
+        editTimeSignatureAt(bar);
+        return;
+    }
+
     auto& layout = LayoutConfig::getInstance();
     int rulerTop = layout.chordRowHeight + layout.arrangementBarHeight;
 
@@ -694,6 +800,14 @@ void TimelineComponent::mouseDoubleClick(const juce::MouseEvent& event) {
 }
 
 void TimelineComponent::mouseUp(const juce::MouseEvent& event) {
+    if (std::exchange(isChangePress_, false)) {
+        dropTimeSignatureChange();
+        return;
+    }
+
+    if (std::exchange(draggedPunch_, PunchPart::None) != PunchPart::None)
+        return;
+
     // Finalize time selection if we were dragging
     if (isDraggingTimeSelection) {
         // If selection is too small (just a click), move playhead instead
@@ -810,8 +924,7 @@ double TimelineComponent::pixelToBeats(int pixel) const {
 
 bool TimelineComponent::isTickInView(int x) const {
     // A tick just outside still shows half its centred label.
-    constexpr int labelHalfWidth = 35;
-    return x >= -labelHalfWidth && x < getWidth() + labelHalfWidth;
+    return x >= -kLabelHalfWidth && x < getWidth() + kLabelHalfWidth;
 }
 
 double TimelineComponent::secondsToBeats(double timeInSeconds) const {
@@ -832,24 +945,14 @@ double TimelineComponent::snapBeatsToGrid(double beats) const {
     if (!snapEnabled)
         return beats;
 
-    if (displayMode == TimeDisplayMode::BarsBeats && gridQuantize.autoGrid) {
-        const auto& project = ProjectManager::getInstance().getCurrentProjectInfo();
-        if (!project.meterChanges.empty()) {
-            if (const auto* engine = TrackManager::getInstance().getAudioEngine()) {
-                if (const auto* map = engine->tempoMap())
-                    return snapToMixedMeterGrid(project, *map, gridQuantize, pixelsPerBeat,
-                                                LayoutConfig::getInstance().minGridPixelSpacing,
-                                                beats);
-            }
-        }
-    }
-
-    // The step in beats, so a snapped beat is exact; only a seconds grid goes through seconds.
-    double intervalBeats = getSnapBeats();
-    if (intervalBeats <= 0.0)
+    // Only a seconds grid goes through seconds, so a beat snapped to any other is exact.
+    double intervalBeats = 0.0;
+    if (displayMode == TimeDisplayMode::Seconds && gridQuantize.autoGrid)
         intervalBeats = secondsToBeats(getSnapInterval());
     if (intervalBeats <= 0.0)
-        return beats;
+        return GridConstants::nearestGridLine(timeSignatures_, gridQuantize, pixelsPerBeat,
+                                              LayoutConfig::getInstance().minGridPixelSpacing,
+                                              beats);
 
     return std::round(beats / intervalBeats) * intervalBeats;
 }
@@ -988,7 +1091,7 @@ void TimelineComponent::drawTimeMarkers(juce::Graphics& g) {
     int labelFontSize = layout.rulerLabelFontSize;
     const int barFontH =
         static_cast<int>(FontManager::getInstance().getUIFont(barLabelFontSize()).getHeight());
-    int labelY = rows.barsTop + juce::jmax(0, (rows.barsBottom - rows.barsTop - barFontH) / 2);
+    int labelY = barLabelY();
     int labelHeight = juce::jmax(barFontH, rows.barsBottom - labelY);
     int tickBottom = rulerBottom;
     int majorTickHeight = rows.playheadBottom - rows.playheadTop;
@@ -1081,256 +1184,506 @@ void TimelineComponent::drawTimeMarkers(juce::Graphics& g) {
     } else {
         // ===== BARS/BEATS MODE =====
         // Everything in beats — zoom is pixels per beat (ppb)
-        const auto& project = ProjectManager::getInstance().getCurrentProjectInfo();
-        if (!project.meterChanges.empty() && pixelsPerBeat > 0.0) {
-            if (const auto* engine = TrackManager::getInstance().getAudioEngine()) {
-                if (const auto* map = engine->tempoMap()) {
-                    const auto bounds = g.getClipBounds();
-                    const auto first = std::max(0.0, pixelToBeats(bounds.getX()));
-                    const auto last =
-                        std::min(timelineLengthBeats_, pixelToBeats(bounds.getRight()));
-                    using Kind = ArrangementGridTick::Kind;
-                    forEachMixedMeterTick(
-                        project, *map, gridQuantize, pixelsPerBeat, minPixelSpacing, first, last,
-                        [&](const ArrangementGridTick& tick) {
-                            const int x = beatToX(tick.beat);
-                            const bool bar = tick.kind == Kind::Bar;
-                            const bool beat = tick.kind == Kind::Beat;
-                            const int tickHeight = bar    ? majorTickHeight
-                                                   : beat ? mediumTickHeight
-                                                          : minorTickHeight;
-                            g.setColour(ActiveTheme::getColour(bar || beat
-                                                                   ? ActiveTheme::TEXT_SECONDARY
-                                                                   : ActiveTheme::TEXT_DIM)
-                                            .withMultipliedAlpha(beat ? 0.7f : 1.0f));
-                            g.drawVerticalLine(x, static_cast<float>(tickBottom - tickHeight),
-                                               static_cast<float>(tickBottom));
-                            if (bar) {
-                                drawBarNumberLabel(g, juce::String(tick.bar + 1), x, labelY,
-                                                   labelHeight, tick.bar % 4 == 0);
-                                if (showSecondsRow) {
-                                    const auto time =
-                                        std::llround(map->beatToTime(tick.beat) * 100.0);
-                                    const auto label =
-                                        juce::String::formatted("%lld:%02lld.%02lld", time / 6000,
-                                                                time / 100 % 60, time % 100);
-                                    drawSecondsBandLabel(g, x, label, tick.bar == 0);
-                                }
-                            } else if (beat && pixelsPerBeat * tick.signatureBeat >= 50.0) {
-                                g.setFont(FontManager::getInstance().getUIFont(10.0f));
-                                const auto label =
-                                    juce::String(tick.bar + 1) + "." +
-                                    juce::String(static_cast<int>(std::lround(tick.beatInBar)) + 1);
-                                g.drawText(label, x - 25, labelY, 50, labelHeight,
-                                           juce::Justification::centredTop);
-                            }
-                        });
-                    return;
-                }
-            }
-        }
-        const double barLengthBeats = getBeatsPerBar();
-        const double sigBeat = getSignatureBeatLength();
-        double markerIntervalBeats = GridConstants::computeGridInterval(
-            gridQuantize, pixelsPerBeat, barLengthBeats, sigBeat, minPixelSpacing);
-
-        // Check if grid interval aligns with bar and beat boundaries
-        bool alignsWithBars =
-            GridConstants::gridAlignsWithBars(markerIntervalBeats, barLengthBeats);
-        bool alignsWithBeats = GridConstants::gridAlignsWithBeats(markerIntervalBeats, sigBeat);
-        bool gridAligned = alignsWithBars && alignsWithBeats;
-
-        // Pixel spacings directly from zoom (no seconds conversion)
-        double beatPixelSpacing = pixelsPerBeat * sigBeat;
-        double pixelsPerBar = pixelsPerBeat * barLengthBeats;
-        double pixelsPerSubdiv = pixelsPerBeat * markerIntervalBeats;
-
-        // Determine bar label interval: show a label at every grid line that
-        // falls on a bar boundary.  When the grid interval spans multiple bars
-        // (e.g. 2 bars, 4 bars) we use that as the label interval so every
-        // visible grid line gets a label.
-        int gridBarMultiple = 1;
-        if (markerIntervalBeats >= barLengthBeats)
-            gridBarMultiple = static_cast<int>(std::round(markerIntervalBeats / barLengthBeats));
-
-        int barLabelInterval = gridBarMultiple;
-        // If individual bars are very narrow and the grid is at single-bar
-        // resolution, thin out labels to avoid overlap
-        if (gridBarMultiple <= 1) {
-            if (pixelsPerBar < 20)
-                barLabelInterval = 8;
-            else if (pixelsPerBar < 30)
-                barLabelInterval = 4;
-            else if (pixelsPerBar < 40)
-                barLabelInterval = 2;
-        }
-
-        // Format a bar's absolute beat position as m:ss for the optional seconds
-        // sub-label. Precision adapts to the spacing between labelled bars so
-        // adjacent labels never read identical at high zoom.
-        const double secLabelStep =
-            barLabelInterval * barLengthBeats * 60.0 / juce::jmax(1.0, tempoBPM);
-        const int secDecimals = secLabelStep >= 10.0 ? 0 : (secLabelStep >= 1.0 ? 1 : 2);
-        auto secondsLabelFor = [this, showSecondsRow,
-                                secDecimals](double beatValue) -> juce::String {
-            if (!showSecondsRow)
-                return {};
-            const double t = beatValue * 60.0 / juce::jmax(1.0, tempoBPM);
-            if (secDecimals == 0) {
-                const int total = static_cast<int>(std::llround(t));
-                return juce::String::formatted("%d:%02d", total / 60, total % 60);
-            }
-            const int mins = static_cast<int>(t / 60.0);
-            const double secs = t - mins * 60.0;
-            juce::String ss = juce::String(secs, secDecimals);
-            if (secs < 10.0)
-                ss = "0" + ss;
-            return juce::String(mins) + ":" + ss;
-        };
-
-        // Compute visible beat range from clip bounds — native beats, no seconds
-        auto clipBoundsRect = g.getClipBounds();
-        const double totalTimelineBeats = timelineLengthBeats_;
-        double visStartBeat = juce::jmax(0.0, pixelToBeats(clipBoundsRect.getX()));
-        double visEndBeat = juce::jmin(totalTimelineBeats, pixelToBeats(clipBoundsRect.getRight()));
-        double startBeat = std::floor(visStartBeat / markerIntervalBeats) * markerIntervalBeats;
-        double endBeat = juce::jmin(totalTimelineBeats, visEndBeat + markerIntervalBeats);
-
-        // Between multi-bar grid lines, dim quarter ticks so a position reads between labels.
-        if (markerIntervalBeats >= barLengthBeats) {
-            const double quarter = markerIntervalBeats / 4.0;
-            if (quarter * pixelsPerBeat >= 10.0) {
-                g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM).withAlpha(0.6f));
-                for (double beat = startBeat; beat <= endBeat; beat += quarter) {
-                    const int x = beatToX(beat);
-                    if (isTickInView(x))
-                        g.drawLine(static_cast<float>(x),
-                                   static_cast<float>(tickBottom - minorTickHeight),
-                                   static_cast<float>(x), static_cast<float>(tickBottom), 1.0f);
-                }
-            }
-        }
-
-        // Pass 1: Draw grid ticks — iterate in beats
-        for (double beat = startBeat; beat <= endBeat; beat += markerIntervalBeats) {
-            int x = beatToX(beat);
-            if (!isTickInView(x))
+        const auto clipBounds = g.getClipBounds().expanded(kLabelHalfWidth, 0);
+        const double clipStartBeat = juce::jmax(0.0, pixelToBeats(clipBounds.getX()));
+        const double clipEndBeat = pixelToBeats(clipBounds.getRight());
+        for (const auto& section : timeSignatures_.sections()) {
+            // Compute visible beat range from clip bounds — native beats, no seconds
+            const double visStartBeat = juce::jmax(section.startBeat, clipStartBeat);
+            const double visEndBeat = juce::jmin(timelineLengthBeats_, clipEndBeat);
+            if (visStartBeat >= section.endBeat || visEndBeat < section.startBeat)
                 continue;
+            // The next section draws the bar it starts on.
+            const auto inSection = [&section](double beat) {
+                return beat > section.startBeat - 1.0e-6 && beat < section.endBeat - 1.0e-6;
+            };
 
-            if (gridAligned) {
-                // Grid aligns — classify and draw with hierarchy
-                double totalBeats = beat;
-                double beatInBarFractional = std::fmod(totalBeats, barLengthBeats);
+            const double barLengthBeats = section.barLength();
+            const double sigBeat = section.beatLength();
+            double markerIntervalBeats = GridConstants::computeGridInterval(
+                gridQuantize, pixelsPerBeat, section, minPixelSpacing);
 
-                const double eps = GridConstants::toleranceFor(markerIntervalBeats);
-                auto [isBarStart, isBeatStart] = GridConstants::classifyBeatPosition(
-                    beatInBarFractional, barLengthBeats, sigBeat, eps);
+            // Check if grid interval aligns with bar and beat boundaries
+            bool alignsWithBars =
+                GridConstants::gridAlignsWithBars(markerIntervalBeats, barLengthBeats);
+            bool alignsWithBeats = GridConstants::gridAlignsWithBeats(markerIntervalBeats, sigBeat);
+            bool gridAligned = alignsWithBars && alignsWithBeats;
 
-                int bar = static_cast<int>(totalBeats / barLengthBeats) + 1;
-                int beatInBar = static_cast<int>(beatInBarFractional / sigBeat) + 1;
-                if (beatInBarFractional > (barLengthBeats - eps)) {
-                    bar += 1;
-                    beatInBar = 1;
-                }
+            // Pixel spacings directly from zoom (no seconds conversion)
+            double beatPixelSpacing = pixelsPerBeat * sigBeat;
+            double pixelsPerBar = pixelsPerBeat * barLengthBeats;
+            double pixelsPerSubdiv = pixelsPerBeat * markerIntervalBeats;
 
-                bool isMajor = isBarStart;
-                bool isMedium = !isBarStart && isBeatStart;
-                int tickHeight =
-                    isMajor ? majorTickHeight : (isMedium ? mediumTickHeight : minorTickHeight);
+            // Determine bar label interval: show a label at every grid line that
+            // falls on a bar boundary.  When the grid interval spans multiple bars
+            // (e.g. 2 bars, 4 bars) we use that as the label interval so every
+            // visible grid line gets a label.
+            int gridBarMultiple = 1;
+            if (markerIntervalBeats >= barLengthBeats)
+                gridBarMultiple =
+                    static_cast<int>(std::round(markerIntervalBeats / barLengthBeats));
 
-                if (isMajor) {
-                    g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
-                } else if (isMedium) {
-                    g.setColour(
-                        ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY).withAlpha(0.7f));
-                } else {
-                    g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
-                }
-                g.drawLine(static_cast<float>(x), static_cast<float>(tickBottom - tickHeight),
-                           static_cast<float>(x), static_cast<float>(tickBottom), 1.0f);
-
-                // Labels: bar.beat.16th — fixed 16th-note resolution
-                // Only bars, beats, and 16th notes get labels. Finer ticks = no label.
-                constexpr double k16th = 0.25;
-                double subdivInBeat = std::fmod(beatInBarFractional, sigBeat);
-
-                // Check if this tick falls on a 16th-note boundary
-                double pos16th = subdivInBeat / k16th;
-                int sixteenth = static_cast<int>(std::round(pos16th));
-                bool isOn16th = std::abs(pos16th - sixteenth) < eps / k16th && sixteenth > 0;
-
-                if (isBarStart && (bar - 1) % barLabelInterval == 0) {
-                    drawBarNumberLabel(g, juce::String(bar), x, labelY, labelHeight,
-                                       (bar - 1) % (barLabelInterval * 4) == 0);
-                    if (showSecondsRow)
-                        drawSecondsBandLabel(g, x, secondsLabelFor(beat), bar == 1);
-                } else if (isBeatStart && !isBarStart && beatPixelSpacing >= 50) {
-                    g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
-                    g.setFont(FontManager::getInstance().getUIFont(10.0f));
-                    g.drawText(juce::String(bar) + "." + juce::String(beatInBar), x - 25, labelY,
-                               50, labelHeight, juce::Justification::centredTop);
-                } else if (isOn16th && pixelsPerSubdiv >= 30) {
-                    g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
-                    g.setFont(FontManager::getInstance().getUIFont(8.0f));
-                    g.drawText(juce::String(bar) + "." + juce::String(beatInBar) + "." +
-                                   juce::String(sixteenth + 1),
-                               x - 30, labelY + 2, 60, labelHeight,
-                               juce::Justification::centredTop);
-                }
-                // Finer ticks (32nd, 64th, etc.) get tick marks but no labels
-            } else {
-                // Grid doesn't align with bars/beats — draw minor ticks only
-                g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
-                g.drawLine(static_cast<float>(x), static_cast<float>(tickBottom - minorTickHeight),
-                           static_cast<float>(x), static_cast<float>(tickBottom), 1.0f);
+            int barLabelInterval = gridBarMultiple;
+            // If individual bars are very narrow and the grid is at single-bar
+            // resolution, thin out labels to avoid overlap
+            if (gridBarMultiple <= 1) {
+                if (pixelsPerBar < 20)
+                    barLabelInterval = 8;
+                else if (pixelsPerBar < 30)
+                    barLabelInterval = 4;
+                else if (pixelsPerBar < 40)
+                    barLabelInterval = 2;
             }
-        }
 
-        // Pass 2: For non-aligned grids, draw bar/beat reference ticks and labels on top
-        if (!gridAligned) {
-            double refStartBeat = std::floor(visStartBeat / sigBeat) * sigBeat;
-            double refEndBeat = std::ceil(visEndBeat);
-            for (double beat = refStartBeat; beat <= refEndBeat; beat += sigBeat) {
+            // Format a bar's absolute beat position as m:ss for the optional seconds
+            // sub-label. Precision adapts to the spacing between labelled bars so
+            // adjacent labels never read identical at high zoom.
+            const double secLabelStep =
+                barLabelInterval * barLengthBeats * 60.0 / juce::jmax(1.0, tempoBPM);
+            const int secDecimals = secLabelStep >= 10.0 ? 0 : (secLabelStep >= 1.0 ? 1 : 2);
+            const auto* controller = timelineListener_.get();
+            const auto* tempoMap = controller != nullptr ? controller->tempoMap() : nullptr;
+            auto secondsLabelFor = [this, showSecondsRow, secDecimals,
+                                    tempoMap](double beatValue) -> juce::String {
+                if (!showSecondsRow)
+                    return {};
+                const double t = beatValue * 60.0 / juce::jmax(1.0, tempoBPM);
+                // The tempo lane moves a bar's time away from what the project tempo gives.
+                const double time = tempoMap != nullptr ? tempoMap->beatToTime(beatValue) : t;
+                if (secDecimals == 0) {
+                    const int total = static_cast<int>(std::llround(time));
+                    return juce::String::formatted("%d:%02d", total / 60, total % 60);
+                }
+                const int mins = static_cast<int>(time / 60.0);
+                const double secs = time - mins * 60.0;
+                juce::String ss = juce::String(secs, secDecimals);
+                if (secs < 10.0)
+                    ss = "0" + ss;
+                return juce::String(mins) + ":" + ss;
+            };
+
+            // A change's own bar always has its number, whatever the zoom thins out, and other
+            // labels keep clear of it.
+            const auto isLabelled = [this, &section, barLabelInterval](int bar, int x) {
+                return (bar - 1) % barLabelInterval == 0 &&
+                       (section.firstBar == 0 || bar - 1 != section.firstBar) &&
+                       !isCrowdedByChange(x);
+            };
+            if (const int x = beatToX(section.startBeat); section.firstBar > 0 && isTickInView(x)) {
+                g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
+                g.drawLine(static_cast<float>(x), static_cast<float>(tickBottom - majorTickHeight),
+                           static_cast<float>(x), static_cast<float>(tickBottom), 1.0f);
+                if (showsChangeNumber(section)) {
+                    drawBarNumberLabel(g, juce::String(section.firstBar + 1), x, labelY,
+                                       labelHeight, section.firstBar % (barLabelInterval * 4) == 0);
+                    if (showSecondsRow)
+                        drawSecondsBandLabel(g, x, secondsLabelFor(section.startBeat), false);
+                }
+            }
+
+            const double origin = section.gridOrigin(markerIntervalBeats);
+            const double startBeat =
+                origin +
+                std::floor((visStartBeat - origin) / markerIntervalBeats) * markerIntervalBeats;
+            const double endBeat =
+                juce::jmin(timelineLengthBeats_, visEndBeat + markerIntervalBeats);
+
+            // Between multi-bar grid lines, dim quarter ticks so a position reads between labels.
+            if (markerIntervalBeats >= barLengthBeats) {
+                const double quarter = markerIntervalBeats / 4.0;
+                if (quarter * pixelsPerBeat >= 10.0) {
+                    g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM).withAlpha(0.6f));
+                    for (double beat = startBeat; beat <= endBeat; beat += quarter) {
+                        const int x = beatToX(beat);
+                        if (inSection(beat) && isTickInView(x))
+                            g.drawLine(static_cast<float>(x),
+                                       static_cast<float>(tickBottom - minorTickHeight),
+                                       static_cast<float>(x), static_cast<float>(tickBottom), 1.0f);
+                    }
+                }
+            }
+
+            // Pass 1: Draw grid ticks — iterate in beats
+            for (double beat = startBeat; beat <= endBeat; beat += markerIntervalBeats) {
                 int x = beatToX(beat);
-                if (!isTickInView(x))
+                if (!inSection(beat) || !isTickInView(x))
                     continue;
 
-                double barRemainder = std::fmod(beat, barLengthBeats);
-                bool isBarStart = barRemainder < 0.001 || barRemainder > barLengthBeats - 0.001;
-                int bar = static_cast<int>((beat + 0.001) / barLengthBeats) + 1;
-                int beatInBar = static_cast<int>(std::round(barRemainder / sigBeat)) + 1;
+                if (gridAligned) {
+                    // Grid aligns — classify and draw with hierarchy
+                    double totalBeats = beat - section.startBeat;
+                    double beatInBarFractional = std::fmod(totalBeats, barLengthBeats);
 
-                if (isBarStart) {
-                    g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
-                    g.drawLine(static_cast<float>(x),
-                               static_cast<float>(tickBottom - majorTickHeight),
+                    const double eps = GridConstants::toleranceFor(markerIntervalBeats);
+                    auto [isBarStart, isBeatStart] = GridConstants::classifyBeatPosition(
+                        beatInBarFractional, barLengthBeats, sigBeat, eps);
+
+                    int bar = section.firstBar + static_cast<int>(totalBeats / barLengthBeats) + 1;
+                    int beatInBar = static_cast<int>(beatInBarFractional / sigBeat) + 1;
+                    if (beatInBarFractional > (barLengthBeats - eps)) {
+                        bar += 1;
+                        beatInBar = 1;
+                    }
+
+                    bool isMajor = isBarStart;
+                    bool isMedium = !isBarStart && isBeatStart;
+                    int tickHeight =
+                        isMajor ? majorTickHeight : (isMedium ? mediumTickHeight : minorTickHeight);
+
+                    if (isMajor) {
+                        g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
+                    } else if (isMedium) {
+                        g.setColour(
+                            ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY).withAlpha(0.7f));
+                    } else {
+                        g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
+                    }
+                    g.drawLine(static_cast<float>(x), static_cast<float>(tickBottom - tickHeight),
                                static_cast<float>(x), static_cast<float>(tickBottom), 1.0f);
-                } else {
-                    g.setColour(
-                        ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY).withAlpha(0.7f));
-                    int mediumTickH = mediumTickHeight;
-                    g.drawLine(static_cast<float>(x), static_cast<float>(tickBottom - mediumTickH),
-                               static_cast<float>(x), static_cast<float>(tickBottom), 1.0f);
-                }
-                // Labels
-                if (isBarStart) {
-                    if ((bar - 1) % barLabelInterval == 0) {
+
+                    // Labels: bar.beat.16th — fixed 16th-note resolution
+                    // Only bars, beats, and 16th notes get labels. Finer ticks = no label.
+                    constexpr double k16th = 0.25;
+                    double subdivInBeat = std::fmod(beatInBarFractional, sigBeat);
+
+                    // Check if this tick falls on a 16th-note boundary
+                    double pos16th = subdivInBeat / k16th;
+                    int sixteenth = static_cast<int>(std::round(pos16th));
+                    bool isOn16th = std::abs(pos16th - sixteenth) < eps / k16th && sixteenth > 0;
+
+                    if (isBarStart && isLabelled(bar, x)) {
                         drawBarNumberLabel(g, juce::String(bar), x, labelY, labelHeight,
                                            (bar - 1) % (barLabelInterval * 4) == 0);
                         if (showSecondsRow)
                             drawSecondsBandLabel(g, x, secondsLabelFor(beat), bar == 1);
-                    }
-                } else {
-                    if (beatPixelSpacing >= 50) {
+                    } else if (isBeatStart && !isBarStart && beatPixelSpacing >= 50) {
                         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
                         g.setFont(FontManager::getInstance().getUIFont(10.0f));
                         g.drawText(juce::String(bar) + "." + juce::String(beatInBar), x - 25,
                                    labelY, 50, labelHeight, juce::Justification::centredTop);
+                    } else if (isOn16th && pixelsPerSubdiv >= 30) {
+                        g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
+                        g.setFont(FontManager::getInstance().getUIFont(8.0f));
+                        g.drawText(juce::String(bar) + "." + juce::String(beatInBar) + "." +
+                                       juce::String(sixteenth + 1),
+                                   x - 30, labelY + 2, 60, labelHeight,
+                                   juce::Justification::centredTop);
+                    }
+                    // Finer ticks (32nd, 64th, etc.) get tick marks but no labels
+                } else {
+                    // Grid doesn't align with bars/beats — draw minor ticks only
+                    g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
+                    g.drawLine(static_cast<float>(x),
+                               static_cast<float>(tickBottom - minorTickHeight),
+                               static_cast<float>(x), static_cast<float>(tickBottom), 1.0f);
+                }
+            }
+
+            // Pass 2: For non-aligned grids, draw bar/beat reference ticks and labels on top
+            if (!gridAligned) {
+                const double refStartBeat =
+                    section.startBeat +
+                    std::floor((visStartBeat - section.startBeat) / sigBeat) * sigBeat;
+                double refEndBeat = std::ceil(visEndBeat);
+                for (double beat = refStartBeat; beat <= refEndBeat && inSection(beat);
+                     beat += sigBeat) {
+                    int x = beatToX(beat);
+                    if (!isTickInView(x))
+                        continue;
+
+                    const double totalBeats = beat - section.startBeat;
+                    double barRemainder = std::fmod(totalBeats, barLengthBeats);
+                    bool isBarStart = barRemainder < 0.001 || barRemainder > barLengthBeats - 0.001;
+                    int bar = section.firstBar +
+                              static_cast<int>((totalBeats + 0.001) / barLengthBeats) + 1;
+                    int beatInBar = static_cast<int>(std::round(barRemainder / sigBeat)) + 1;
+
+                    if (isBarStart) {
+                        g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
+                        g.drawLine(static_cast<float>(x),
+                                   static_cast<float>(tickBottom - majorTickHeight),
+                                   static_cast<float>(x), static_cast<float>(tickBottom), 1.0f);
+                    } else {
+                        g.setColour(
+                            ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY).withAlpha(0.7f));
+                        int mediumTickH = mediumTickHeight;
+                        g.drawLine(static_cast<float>(x),
+                                   static_cast<float>(tickBottom - mediumTickH),
+                                   static_cast<float>(x), static_cast<float>(tickBottom), 1.0f);
+                    }
+                    // Labels
+                    if (isBarStart) {
+                        if (isLabelled(bar, x)) {
+                            drawBarNumberLabel(g, juce::String(bar), x, labelY, labelHeight,
+                                               (bar - 1) % (barLabelInterval * 4) == 0);
+                            if (showSecondsRow)
+                                drawSecondsBandLabel(g, x, secondsLabelFor(beat), bar == 1);
+                        }
+                    } else {
+                        if (beatPixelSpacing >= 50) {
+                            g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
+                            g.setFont(FontManager::getInstance().getUIFont(10.0f));
+                            g.drawText(juce::String(bar) + "." + juce::String(beatInBar), x - 25,
+                                       labelY, 50, labelHeight, juce::Justification::centredTop);
+                        }
                     }
                 }
             }
         }
     }
+}
+
+// ===== Time signature changes =====
+
+TimeSignatureChanges TimelineComponent::timeSignatureChanges() const {
+    TimeSignatureChanges changes;
+    for (const auto& section : timeSignatures_.sections())
+        if (section.firstBar > 0)
+            changes.push_back({section.firstBar + 1, section.numerator, section.denominator});
+    return changes;
+}
+
+int TimelineComponent::barLabelY() const {
+    const auto rows = rulerRows();
+    const int height =
+        static_cast<int>(FontManager::getInstance().getUIFont(barLabelFontSize()).getHeight());
+    return rows.barsTop + juce::jmax(0, (rows.barsBottom - rows.barsTop - height) / 2);
+}
+
+bool TimelineComponent::showsChangeNumber(const TimeSignatureSection& section) const {
+    const auto& previous = timeSignatures_.atBar(section.firstBar - 1);
+    return previous.firstBar == 0 ||
+           beatToX(section.startBeat) - beatToX(previous.startBeat) >= kChangeLabelClearance;
+}
+
+bool TimelineComponent::isCrowdedByChange(int x) const {
+    return std::ranges::any_of(timeSignatures_.sections(), [this, x](const auto& section) {
+        return section.firstBar > 0 &&
+               std::abs(beatToX(section.startBeat) - x) < kChangeLabelClearance;
+    });
+}
+
+juce::Rectangle<int> TimelineComponent::signatureTagBounds(
+    const TimeSignatureSection& section) const {
+    const auto font = FontManager::getInstance().getUIFont(barLabelFontSize());
+    const auto widthOf = [](const juce::Font& f, const juce::String& text) {
+        return juce::GlyphArrangement::getStringWidthInt(f, text);
+    };
+    const int numberWidth = widthOf(font.boldened(), juce::String(section.firstBar + 1));
+    const int width = widthOf(font, signatureText(section.numerator, section.denominator)) + 6;
+    return {beatToX(section.startBeat) + (numberWidth + 1) / 2 + 2, barLabelY() - 1, width,
+            static_cast<int>(font.getHeight()) + 2};
+}
+
+int TimelineComponent::changeBarAt(juce::Point<int> position) const {
+    const auto rows = rulerRows();
+    if (!showsTimeSignatureChanges() || position.y < rows.barsTop || position.y >= rows.barsBottom)
+        return 0;
+
+    // The signature under the mouse is on top; then a number; then the nearest dot.
+    int nearestDot = 0;
+    int dotDistance = kSignatureDotSpace;
+    int numberBar = 0;
+    for (const auto& section : timeSignatures_.sections()) {
+        if (section.firstBar == 0)
+            continue;
+        const int bar = section.firstBar + 1;
+        const auto tag = signatureTagBounds(section);
+        const int numberLeft = 2 * beatToX(section.startBeat) - tag.getX();
+        const bool numberShown = showsChangeNumber(section);
+        if (hoveredChangeBar_ == bar && position.x < tag.getRight() &&
+            position.x >= (numberShown ? numberLeft : tag.getX()))
+            return bar;
+        if (numberShown && position.x >= numberLeft && position.x < tag.getX())
+            numberBar = bar;
+        const int distance = std::abs(position.x - (tag.getX() + 3));
+        if (position.x >= tag.getX() && distance < dotDistance) {
+            nearestDot = bar;
+            dotDistance = distance;
+        }
+    }
+    return numberBar != 0 ? numberBar : nearestDot;
+}
+
+void TimelineComponent::setHoveredChange(int bar) {
+    if (hoveredChangeBar_ == bar)
+        return;
+    hoveredChangeBar_ = bar;
+    repaint();
+}
+
+void TimelineComponent::drawTimeSignatureChanges(juce::Graphics& g) {
+    if (!showsTimeSignatureChanges())
+        return;
+
+    const int shownBar = isDraggingChange_ ? pressedChangeBar_ : hoveredChangeBar_;
+    const auto accent = ActiveTheme::getColour(ActiveTheme::ACCENT_PRIMARY_SOFT);
+    const TimeSignatureSection* shown = nullptr;
+    for (const auto& section : timeSignatures_.sections()) {
+        const int bar = section.firstBar + 1;
+        if (bar == 1 || bar == editedChangeBar_)
+            continue;
+        if (bar == shownBar) {
+            shown = &section;
+            continue;
+        }
+        const auto tag = signatureTagBounds(section);
+        g.setColour(accent);
+        g.fillEllipse(static_cast<float>(tag.getX() + 1), static_cast<float>(tag.getCentreY() - 2),
+                      4.0f, 4.0f);
+    }
+    if (shown == nullptr)
+        return;
+
+    if (isDraggingChange_) {
+        g.setColour(accent);
+        g.fillRect(beatToX(shown->startBeat), rulerRows().barsBottom, 1, getHeight());
+    }
+    const auto tag = signatureTagBounds(*shown);
+    g.setColour(ActiveTheme::getColour(ActiveTheme::SURFACE_HOVER));
+    g.fillRoundedRectangle(tag.toFloat(), 3.0f);
+    g.setColour(accent);
+    g.setFont(FontManager::getInstance().getUIFont(barLabelFontSize()));
+    g.drawText(signatureText(shown->numerator, shown->denominator), tag,
+               juce::Justification::centred, false);
+}
+
+void TimelineComponent::dragTimeSignatureChange(const juce::MouseEvent& event) {
+    auto* controller = getController();
+    const auto changes = timeSignatureChanges();
+    const auto* dragged = changeOnBar(changes, pressedChangeBar_);
+    if (controller == nullptr || dragged == nullptr)
+        return;
+    if (!isDraggingChange_ && std::abs(event.x - mouseDownX) <= DRAG_THRESHOLD)
+        return;
+    isDraggingChange_ = true;
+
+    auto moved = *dragged;
+    const auto others = withoutChange(changes, pressedChangeBar_);
+    const auto& first = timeSignatures_.sections().front();
+    const auto bar =
+        nearestFreeBar(first.numerator, first.denominator, others, pixelToBeats(event.x),
+                       timeSignatures_.firstBarFrom(getTimelineLengthBeats()));
+    if (!bar)
+        return;
+    moved.bar = *bar;
+    pressedChangeBar_ = *bar;
+    controller->dispatch(PreviewTimeSignatureChangesEvent{withChange(others, moved), *bar});
+}
+
+void TimelineComponent::dropTimeSignatureChange() {
+    const bool dragged = std::exchange(isDraggingChange_, false);
+    pressedChangeBar_ = 0;
+    const auto before = std::exchange(changesAtPress_, {});
+    auto* controller = getController();
+    if (!dragged || controller == nullptr)
+        return;
+
+    auto after = timeSignatureChanges();
+    const bool applied = after != before && onTimeSignatureChangesEdited != nullptr;
+    if (applied)
+        onTimeSignatureChangesEdited(after);
+    controller->dispatch(PreviewTimeSignatureChangesEvent{applied ? std::move(after) : before, 0});
+    setHoveredChange(changeBarAt(getMouseXYRelative()));
+}
+
+void TimelineComponent::applyTimeSignatureChanges(TimeSignatureChanges changes) {
+    if (onTimeSignatureChangesEdited)
+        onTimeSignatureChangesEdited(std::move(changes));
+}
+
+void TimelineComponent::showTimeSignatureChangeMenu(int bar, juce::Point<int> screenPosition) {
+    enum MenuId { IdEdit = 1, IdDelete };
+    juce::PopupMenu menu;
+    menu.addItem(IdEdit, "Edit Time Signature");
+    menu.addItem(IdDelete, "Delete Time Signature");
+    menu.showMenuAsync(
+        juce::PopupMenu::Options().withTargetScreenArea({screenPosition.x, screenPosition.y, 1, 1}),
+        [safeThis = juce::Component::SafePointer<TimelineComponent>(this), bar,
+         revision = changesRevision_](int result) {
+            if (safeThis == nullptr || safeThis->changesRevision_ != revision)
+                return;
+            if (result == IdEdit)
+                safeThis->editTimeSignatureAt(bar);
+            else if (result == IdDelete)
+                safeThis->applyTimeSignatureChanges(
+                    withoutChange(safeThis->timeSignatureChanges(), bar));
+        });
+}
+
+void TimelineComponent::editTimeSignatureAt(int bar) {
+    // On a bar without a change this is the signature already in force there.
+    const auto& section = timeSignatures_.atBar(bar - 1);
+    editedChangeBar_ = bar;
+    setHoveredChange(0);
+
+    signatureEditor_.setFont(FontManager::getInstance().getUIFont(12.0f));
+    const auto text = ActiveTheme::getTextColour();
+    const auto accent = ActiveTheme::getColour(ActiveTheme::ACCENT_PRIMARY);
+    signatureEditor_.setColour(juce::TextEditor::backgroundColourId,
+                               ActiveTheme::getColour(ActiveTheme::INPUT_BACKGROUND));
+    signatureEditor_.setColour(juce::TextEditor::textColourId, text);
+    signatureEditor_.setColour(juce::CaretComponent::caretColourId, text);
+    signatureEditor_.setColour(juce::TextEditor::highlightColourId, accent.withAlpha(0.4f));
+    signatureEditor_.setColour(juce::TextEditor::outlineColourId, accent);
+    signatureEditor_.setColour(juce::TextEditor::focusedOutlineColourId, accent);
+    signatureEditor_.setText(signatureText(section.numerator, section.denominator),
+                             juce::dontSendNotification);
+    signatureEditor_.applyColourToAllText(text);
+    placeSignatureEditor();
+    signatureEditor_.setVisible(true);
+    if (isShowing())
+        signatureEditor_.grabKeyboardFocus();
+    signatureEditor_.selectAll();
+    repaint();
+}
+
+void TimelineComponent::placeSignatureEditor() {
+    if (editedChangeBar_ == 0)
+        return;
+    const int bar = editedChangeBar_ - 1;
+    const auto tag =
+        signatureTagBounds({.startBeat = timeSignatures_.barStart(bar), .firstBar = bar});
+    constexpr int kWidth = 46;
+    // The bar can start off screen when the click was further into it.
+    const int x = juce::jlimit(0, juce::jmax(0, getWidth() - kWidth), tag.getX());
+    signatureEditor_.setBounds(tag.withX(x).withWidth(kWidth).expanded(0, 1));
+}
+
+bool TimelineComponent::commitSignatureEditor() {
+    if (editedChangeBar_ == 0)
+        return true;
+    const auto typed = parseTimeSignature(signatureEditor_.getText());
+    if (!typed) {
+        const auto error = ActiveTheme::getColour(ActiveTheme::STATUS_ERROR);
+        signatureEditor_.setColour(juce::TextEditor::focusedOutlineColourId, error);
+        signatureEditor_.repaint();
+        return false;
+    }
+    const ProjectTimeSignatureChange change{editedChangeBar_, typed->numerator, typed->denominator};
+    closeSignatureEditor();
+    applyTimeSignatureChanges(withChange(timeSignatureChanges(), change));
+    return true;
+}
+
+void TimelineComponent::closeSignatureEditor() {
+    if (std::exchange(editedChangeBar_, 0) == 0)
+        return;
+    const bool hadFocus = signatureEditor_.hasKeyboardFocus(true);
+    signatureEditor_.setVisible(false);
+    if (hadFocus)
+        focusArrangement();
+    repaint();
+}
+
+void TimelineComponent::focusArrangement() {
+    // The ruler takes no focus itself, so shortcuts need the nearest parent that does.
+    for (auto* parent = getParentComponent(); parent != nullptr;
+         parent = parent->getParentComponent())
+        if (parent->getWantsKeyboardFocus()) {
+            parent->grabKeyboardFocus();
+            return;
+        }
 }
 
 void TimelineComponent::drawPlayhead(juce::Graphics& g) {
@@ -1495,8 +1848,6 @@ void TimelineComponent::setLoopEnabled(bool enabled) {
 }
 
 void TimelineComponent::drawLoopMarkerFlags(juce::Graphics& g) {
-    // Endpoint-weighted loop strip, drawn via the shared LoopStripRenderer so
-    // the arrangement and every clip editor look identical.
     const double loopStartBeats = loopInteraction_.getStartPosition();
     const double loopEndBeats = loopInteraction_.getEndPosition();
     if (loopStartBeats < 0 || loopEndBeats <= loopStartBeats) {
@@ -1509,6 +1860,97 @@ void TimelineComponent::drawLoopMarkerFlags(juce::Graphics& g) {
 
     LoopStripRenderer::draw(g, startX, endX, stripTop, LayoutConfig::arrangementLoopRowHeight,
                             getWidth(), loopInteraction_.isEnabled());
+}
+
+void TimelineComponent::drawPunchLine(juce::Graphics& g) {
+    if (!punch_.isValid() || !punch_.isEnabled())
+        return;
+
+    const int y = rulerRows().loopTop + kPunchCentre;
+    const int inX = beatToX(punch_.startBeats);
+    const int outX = beatToX(punch_.endBeats);
+
+    g.setColour(ActiveTheme::getColour(ActiveTheme::ACCENT_MODULATION));
+    // With one end off, the other end's position is only a default.
+    if (punch_.punchInEnabled && punch_.punchOutEnabled)
+        g.fillRect(getVisibleRect(g, getWidth(), inX, outX, y - 1, 2));
+
+    const auto diamond = [&](int x) {
+        if (x < -kDiamondRadius || x > getWidth() + kDiamondRadius)
+            return;
+        juce::Path path;
+        path.addQuadrilateral(static_cast<float>(x - kDiamondRadius), static_cast<float>(y),
+                              static_cast<float>(x), static_cast<float>(y - kDiamondRadius),
+                              static_cast<float>(x + kDiamondRadius), static_cast<float>(y),
+                              static_cast<float>(x), static_cast<float>(y + kDiamondRadius));
+        g.fillPath(path);
+    };
+    if (punch_.punchInEnabled)
+        diamond(inX);
+    if (punch_.punchOutEnabled)
+        diamond(outX);
+}
+
+TimelineComponent::PunchPart TimelineComponent::punchPartAt(juce::Point<int> at) const {
+    const auto rows = rulerRows();
+    // Above the diamonds the row is the loop's.
+    if (!punch_.isValid() || !punch_.isEnabled() ||
+        at.y < rows.loopTop + kPunchCentre - kDiamondRadius || at.y >= rows.loopBottom)
+        return PunchPart::None;
+
+    constexpr int kReach = 6;
+    const int inX = beatToX(punch_.startBeats);
+    const int outX = beatToX(punch_.endBeats);
+    const bool onIn = punch_.punchInEnabled && std::abs(at.x - inX) <= kReach;
+    const bool onOut = punch_.punchOutEnabled && std::abs(at.x - outX) <= kReach;
+    if (onIn && onOut)
+        return at.x - inX < outX - at.x ? PunchPart::In : PunchPart::Out;
+    if (onIn)
+        return PunchPart::In;
+    if (onOut)
+        return PunchPart::Out;
+    const bool onLine =
+        punch_.punchInEnabled && punch_.punchOutEnabled && at.x > inX && at.x < outX;
+    return onLine ? PunchPart::Line : PunchPart::None;
+}
+
+void TimelineComponent::dragPunch(const juce::MouseEvent& event) {
+    auto* controller = getController();
+    if (controller == nullptr)
+        return;
+
+    const int moved = event.x - mouseDownX;
+    const auto movedFrom = [&](double beats) {
+        if (std::abs(moved) <= DRAG_THRESHOLD)
+            return beats;
+        const double to = beats + moved / pixelsPerBeat;
+        return snapEnabled && !event.mods.isAltDown() ? snapBeatsToGrid(to) : to;
+    };
+    const double songEnd = getTimelineLengthBeats();
+    double start = punchAtPress_.startBeats;
+    double end = punchAtPress_.endBeats;
+    const double length = end - start;
+    if (draggedPunch_ == PunchPart::In) {
+        start = juce::jlimit(0.0, songEnd, movedFrom(start));
+        // An end that is off is pushed along, not in the way.
+        if (!punch_.punchOutEnabled && start >= end)
+            end = start + length;
+    } else if (draggedPunch_ == PunchPart::Out) {
+        end = juce::jlimit(0.0, songEnd, movedFrom(end));
+        if (!punch_.punchInEnabled && end <= start)
+            start = juce::jmax(0.0, end - length);
+    } else {
+        start = juce::jlimit(0.0, juce::jmax(0.0, songEnd - length), movedFrom(start));
+        end = start + length;
+    }
+    // With both on, an end stops short of the other one.
+    if (end <= start || (start == punch_.startBeats && end == punch_.endBeats))
+        return;
+    const auto before = punch_;
+    controller->dispatch(SetPunchRegionBeatsEvent{start, end});
+    // Too short a range is lengthened at its end, which moving punch in must not do.
+    if (draggedPunch_ == PunchPart::In && punch_.punchOutEnabled && punch_.endBeats > end)
+        controller->dispatch(SetPunchRegionBeatsEvent{before.startBeats, before.endBeats});
 }
 
 void TimelineComponent::initLoopInteraction() {
@@ -1531,26 +1973,7 @@ void TimelineComponent::initLoopInteraction() {
     loopInteraction_.setHost(std::move(host));
 }
 
-double TimelineComponent::getSnapBeats() const {
-    if (!gridQuantize.autoGrid)
-        return gridQuantize.toBeatFraction();
-    if (displayMode == TimeDisplayMode::Seconds)
-        return 0.0;
-
-    const int minPixelSpacing = LayoutConfig::getInstance().minGridPixelSpacing;
-    const double frac = GridConstants::findBeatSubdivision(pixelsPerBeat, getSignatureBeatLength(),
-                                                           minPixelSpacing);
-    if (frac > 0)
-        return frac;
-    const int mult =
-        GridConstants::findBarMultiple(pixelsPerBeat, getBeatsPerBar(), minPixelSpacing);
-    return getBeatsPerBar() * mult;
-}
-
 double TimelineComponent::getSnapInterval() const {
-    if (const double beats = getSnapBeats(); beats > 0.0)
-        return beats * 60.0 / tempoBPM;
-
     // Seconds mode - snap to time divisions
     const int minPixelSpacing = LayoutConfig::getInstance().minGridPixelSpacing;
     const double intervals[] = {0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1,  0.2, 0.25,
@@ -1604,42 +2027,21 @@ void TimelineComponent::drawTimeSelection(juce::Graphics& g) {
     int startX = beatToX(timeSelectionStartBeats);
     int endX = beatToX(timeSelectionEndBeats);
 
-    // Accent-blue strip in the range row (directly beneath the loop). Blue keeps
-    // the time selection distinct from the near-white playhead and the green loop
-    // above it.
     const auto rows = rulerRows();
-    const int rowH = rows.playheadBottom - rows.playheadTop;
-    const int height = juce::jmax(2, rowH / 2);  // half the row, vertically centered
-    const int top = rows.playheadTop + (rowH - height) / 2;
-    auto selectionArea = getVisibleRect(g, getWidth(), startX, endX, top, height);
-    if (selectionArea.isEmpty())
+    const int height = rows.playheadBottom - rows.playheadTop;
+    const auto strip = getVisibleRect(g, getWidth(), startX, endX, rows.playheadTop, height);
+    if (strip.isEmpty())
         return;
 
-    // Faint tinted bar between the handles.
-    g.setColour(ActiveTheme::getColour(ActiveTheme::ACCENT_PRIMARY).withAlpha(0.38f));
-    g.fillRoundedRectangle(selectionArea.toFloat(), static_cast<float>(height) / 2.0f);
+    const auto colour = ActiveTheme::getColour(ActiveTheme::TIME_SELECTION);
+    g.setColour(colour.withAlpha(0.14f));
+    g.fillRect(strip);
 
-    // Brighter diamond (rhombus) handles at the range edges. These are the
-    // endpoint markers and double as the drag handles (see hitTimeSelectionEdge).
-    const auto handleColour = ActiveTheme::getColour(ActiveTheme::ACCENT_PRIMARY_SOFT);
-    const float cy = static_cast<float>(rows.playheadTop + rows.playheadBottom) * 0.5f;
-    const auto dh = static_cast<float>(rows.playheadBottom - rows.playheadTop);
-    constexpr float dw = 8.0f;
-    g.setColour(handleColour);
-    const auto diamond = [&](int x) {
-        if (!isXVisible(g, getWidth(), x))
-            return;
-        const auto fx = static_cast<float>(x);
-        juce::Path d;
-        d.startNewSubPath(fx, cy - dh / 2.0f);
-        d.lineTo(fx + dw / 2.0f, cy);
-        d.lineTo(fx, cy + dh / 2.0f);
-        d.lineTo(fx - dw / 2.0f, cy);
-        d.closeSubPath();
-        g.fillPath(d);
-    };
-    diamond(startX);
-    diamond(endX);
+    // The ends are the drag handles (see hitTimeSelectionEdge).
+    const int handleWidth = juce::jmin(2, endX - startX);
+    g.setColour(colour.withAlpha(0.85f));
+    for (const int x : {startX, endX - handleWidth})
+        g.fillRect(getVisibleRect(g, getWidth(), x, x + handleWidth, rows.playheadTop, height));
 }
 
 }  // namespace magda

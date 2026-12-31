@@ -12,6 +12,7 @@
 #include "MidiEditTool.hpp"
 #include "MidiEditorKey.hpp"
 #include "NoteGridHost.hpp"
+#include "core/ClipArticulations.hpp"
 #include "core/ClipManager.hpp"
 #include "core/MidiNoteCommands.hpp"
 #include "core/TrackManager.hpp"
@@ -105,6 +106,9 @@ void NoteComponent::paint(juce::Graphics& g) {
         g.setFont(labelFont);
         g.setColour(getContrastingNoteLabelColour(fillColour));
         g.drawText(noteName, labelBounds, juce::Justification::centredLeft, false);
+        paintArticulation(g, labelBounds.withTrimmedLeft(labelWidth + 4.0f));
+    } else {
+        paintArticulation(g, {});
     }
 
     // Resize handle highlights
@@ -119,6 +123,27 @@ void NoteComponent::paint(juce::Graphics& g) {
             g.fillRect(getWidth() - RESIZE_HANDLE_WIDTH, 0, RESIZE_HANDLE_WIDTH, getHeight());
         }
     }
+}
+
+void NoteComponent::paintArticulation(juce::Graphics& g, juce::Rectangle<float> room) {
+    if (articulation_.isEmpty())
+        return;
+    const auto font = FontManager::getInstance().getUIFont(kNoteLabelFontSize);
+    const auto width = juce::GlyphArrangement::getStringWidth(font, articulation_) + 8.0f;
+    const auto tagColour = ActiveTheme::getColour(ActiveTheme::ACCENT_ATTENTION);
+    if (width > room.getWidth()) {
+        constexpr float kDot = 5.0f;
+        g.setColour(tagColour);
+        g.fillEllipse(static_cast<float>(getWidth()) - kDot - 2.0f, 2.0f, kDot, kDot);
+        return;
+    }
+    const auto tag =
+        room.withWidth(width).withSizeKeepingCentre(width, std::min(room.getHeight(), 14.0f));
+    g.setColour(tagColour);
+    g.fillRoundedRectangle(tag, 2.0f);
+    g.setColour(getContrastingNoteLabelColour(tagColour));
+    g.setFont(font);
+    g.drawText(articulation_, tag, juce::Justification::centred, false);
 }
 
 void NoteComponent::paintDrumHit(juce::Graphics& g, juce::Rectangle<float> bounds) {
@@ -147,6 +172,8 @@ void NoteComponent::mouseDown(const juce::MouseEvent& e) {
 }
 
 void NoteComponent::press(const juce::MouseEvent& e, juce::Point<float> local, bool canResize) {
+    snapBypass_.press(e.mods);
+
     // Block all interaction on frozen tracks
     if (sourceClipId_ != INVALID_CLIP_ID) {
         auto* clip = ClipManager::getInstance().getClip(sourceClipId_);
@@ -275,6 +302,8 @@ void NoteComponent::mouseDrag(const juce::MouseEvent& e) {
     double deltaBeat = deltaX / pixelsPerBeat;
     int deltaNote = -deltaY / noteHeight;  // Negative because Y increases downward
 
+    const bool snaps = snapBeatToGrid && !snapBypass_.update(e.mods);
+
     switch (dragMode_) {
         case DragMode::Move: {
             double rawStartBeat = dragStartBeat_ + deltaBeat;
@@ -283,7 +312,7 @@ void NoteComponent::mouseDrag(const juce::MouseEvent& e) {
             int rawNoteNumber = parentGrid_->noteNumberByRowDelta(dragStartNoteNumber_, deltaNote);
 
             // Apply grid snap if available
-            if (snapBeatToGrid) {
+            if (snaps) {
                 rawStartBeat = snapBeatToGrid(rawStartBeat);
             }
 
@@ -323,7 +352,7 @@ void NoteComponent::mouseDrag(const juce::MouseEvent& e) {
             double endBeat = dragStartBeat_ + dragStartLength_;
 
             // Apply grid snap
-            if (snapBeatToGrid) {
+            if (snaps) {
                 rawStartBeat = snapBeatToGrid(rawStartBeat);
             }
 
@@ -347,7 +376,7 @@ void NoteComponent::mouseDrag(const juce::MouseEvent& e) {
             double rawEndBeat = dragStartBeat_ + dragStartLength_ + deltaBeat;
 
             // Apply grid snap to end beat
-            if (snapBeatToGrid) {
+            if (snaps) {
                 rawEndBeat = snapBeatToGrid(rawEndBeat);
             }
 
@@ -448,11 +477,15 @@ juce::String NoteComponent::getTooltip() {
     }
     const int x = getMouseXYRelative().x;
     if (isOnLeftEdge(x))
-        return "Drag to change where the note starts.";
+        return helpText(
+            "Drag to change where the note starts. Press Alt while dragging to ignore the "
+            "grid.");
     if (isOnRightEdge(x))
-        return "Drag to change where the note ends.";
+        return helpText(
+            "Drag to change where the note ends. Press Alt while dragging to ignore the grid.");
     return helpText(
-        "Drag to move the note. Alt-drag to copy it. Cmd-click to select several notes. "
+        "Drag to move the note. Alt-drag to copy it. Press Alt while dragging to ignore the grid. "
+        "Cmd-click to select several notes. "
         "Double-click to delete it. Right-click for the menu.");
 }
 
@@ -492,6 +525,14 @@ void NoteComponent::mouseEnter(const juce::MouseEvent& /*e*/) {
     updateCursor();
 }
 
+void NoteComponent::modifierKeysChanged(const juce::ModifierKeys& modifiers) {
+    if (isDragging_) {
+        updateCursor();
+        interaction::replayDrag();
+    }
+    juce::Component::modifierKeysChanged(modifiers);
+}
+
 void NoteComponent::setSelected(bool selected) {
     if (isSelected_ != selected) {
         isSelected_ = selected;
@@ -513,6 +554,7 @@ void NoteComponent::updateFromNote(const MidiNote& note, juce::Colour colour) {
     lengthBeats_ = note.lengthBeats;
     velocity_ = note.velocity;
     muted_ = note.muted;
+    articulation_ = articulations::ofNote(note);
     colour_ = colour;
     repaint();
 }
@@ -596,7 +638,8 @@ void NoteComponent::updateCursor() {
     }
     if (mods.isShiftDown() && mods.isCtrlDown()) {
         setMouseCursor(CursorManager::getInstance().getEraseCursor());
-    } else if (mods.isAltDown() && !mods.isCommandDown() && !mods.isShiftDown()) {
+    } else if (isDragging_ ? isCopyDrag_
+                           : mods.isAltDown() && !mods.isCommandDown() && !mods.isShiftDown()) {
         setMouseCursor(juce::MouseCursor::CopyingCursor);
     } else if (hoverLeftEdge_ || hoverRightEdge_) {
         setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);

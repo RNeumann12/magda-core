@@ -56,6 +56,13 @@ class AutomationCurveEditor : public CurveEditorBase,
     void selectionTypeChanged(SelectionType newType) override;
     void automationPointSelectionChanged(const AutomationPointSelection& selection) override;
 
+    /** @brief Select every point from @p startBeat to @p endBeat, or the lane if there are none. */
+    void selectPointsInRange(double startBeat, double endBeat);
+
+    /** @brief Draw the lasso over the full height from @p startBeat to @p endBeat. */
+    void showRangeLasso(double startBeat, double endBeat);
+    void hideRangeLasso();
+
     // Syncs the curve colour with lane state (purple when active, grey when
     // explicitly disabled). Called from listener callbacks — no polling.
     void refreshCurveColour();
@@ -138,7 +145,7 @@ class AutomationCurveEditor : public CurveEditorBase,
 
     // Snapping (uses base class snapXToGrid)
     std::function<double(double)> snapBeatToGrid;
-    std::function<double()> getGridSpacingBeats;  // Grid step in beats
+    std::function<double(double atBeat)> getGridSpacingBeats;  // Length of the grid cell at atBeat
     // Optional value-snap override (the clip editor's Y grid); when unset,
     // Y snap falls back to the lane's parameter-natural ticks (snapValue).
     std::function<double(double)> snapValueToGrid;
@@ -235,7 +242,6 @@ class AutomationCurveEditor : public CurveEditorBase,
     void hidePointValueEditor();
     std::unique_ptr<juce::TextEditor> valueEditor_;
     uint32_t valueEditPointId_ = INVALID_CURVE_POINT_ID;
-    int rightClickX_ = 0;  // remembered for resolving the segment under a menu
 
     // Quantize a normalized value to the parameter's natural grid when
     // the lane's snapValue flag is enabled.

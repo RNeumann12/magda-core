@@ -16,6 +16,7 @@ constexpr ScopePolicy kWriteScopes[] = {
     // acts on, which is not something a read-only client should reach.
     {"project.setTempo", Scope::Edit},
     {"project.setTimeSignature", Scope::Edit},
+    {"project.setTimeSignatureChanges", Scope::Edit},
     {"project.setLoopRange", Scope::Edit},
     {"markers.create", Scope::Edit},
     {"markers.update", Scope::Edit},
@@ -42,6 +43,7 @@ constexpr ScopePolicy kWriteScopes[] = {
     {"tracks.applyPreset", Scope::Edit},
     {"tracks.update", Scope::Edit},
     {"tracks.delete", Scope::Edit},
+    {"tracks.duplicate", Scope::Edit},
     {"tracks.group", Scope::Edit},
     {"tracks.move", Scope::Edit},
     {"routing.set", Scope::Edit},
@@ -146,6 +148,8 @@ constexpr ScopePolicy kWriteScopes[] = {
     {"devices.openEditor", Scope::Edit},
     {"devices.closeEditor", Scope::Edit},
     {"selection.set", Scope::Edit},
+    // Like the selection: nothing durable, but it changes what the user is looking at.
+    {"view.set", Scope::Edit},
     {"automation.createLane", Scope::Edit},
     {"automation.addPoint", Scope::Edit},
     {"automation.setPoints", Scope::Edit},
@@ -171,6 +175,7 @@ constexpr ScopePolicy kWriteScopes[] = {
     {"transport.stop", Scope::Transport},
     {"transport.setRecording", Scope::Transport},
     {"transport.setLoopEnabled", Scope::Transport},
+    {"transport.setMetronomeEnabled", Scope::Transport},
     {"transport.seek", Scope::Transport},
     {"transport.seekRelative", Scope::Transport},
 

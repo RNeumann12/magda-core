@@ -65,7 +65,7 @@ class TransportLayoutFontsTest final : public juce::UnitTest {
                 collapsed.add(juce::String(static_cast<int>(section)));
         logMessage("collapsed at the default width: " + collapsed.joinIntoString(", "));
         expect(l.navVisible, "navigation buttons collapsed");
-        expect(l.loopBackVisible, "loop / back-to-arrangement collapsed");
+        expect(l.loopVisible, "loop collapsed");
         expect(l.punchVisible, "punch collapsed");
         expect(l.selLoopTimesVisible, "selection / loop readouts collapsed");
         expect(l.gridVisible, "grid cluster collapsed");
@@ -123,9 +123,10 @@ class TransportLayoutFontsTest final : public juce::UnitTest {
         {
             // Sized for three digits until a value needs more, then for every
             // digit of the largest position the readouts accept.
-            expectEquals(timecodeBarDigits({0.0, 4.0 * 998.0}, 4, 4), kMinTimecodeBarDigits);
-            expectEquals(timecodeBarDigits({4.0 * 999.0}, 4, 4), 4);
-            const int maxDigits = timecodeBarDigits({kTimecodeMaxBeats}, 4, 4);
+            const magda::TimeSignatureMap common;
+            expectEquals(timecodeBarDigits({0.0, 4.0 * 998.0}, common), kMinTimecodeBarDigits);
+            expectEquals(timecodeBarDigits({4.0 * 999.0}, common), 4);
+            const int maxDigits = timecodeBarDigits({kTimecodeMaxBeats}, common);
             expectEquals(maxDigits, 5);
 
             const auto fitted = measureTextWidths(maxDigits, 4);

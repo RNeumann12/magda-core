@@ -10,6 +10,7 @@
 #include <limits>
 #include <map>
 
+#include "../../interaction/SnapBypass.hpp"
 #include "../../state/TimelineController.hpp"
 #include "../../state/TimelineEvents.hpp"
 #include "../../state/TimelineState.hpp"
@@ -24,6 +25,7 @@
 #include "PitchFoldMap.hpp"
 #include "VelocityReadout.hpp"
 #include "core/ChordAnnotationCommands.hpp"
+#include "core/ClipArticulations.hpp"
 #include "core/ClipManager.hpp"
 #include "core/ClipTimeBend.hpp"
 #include "core/GestureRouter.hpp"
@@ -624,6 +626,7 @@ void PianoRollGridComponent::mouseDown(const juce::MouseEvent& e) {
             }
             menu.addItem(14, "Legato", selectedIndices.size() >= 2);
             menu.addItem(15, "Slice...", !selectedIndices.empty());
+            addArticulationMenu(menu, clipId_);
 
             // The clip's own bars show only in relative mode, so beat 1 is set there.
             const double clickBeat = pixelToBeat(e.x);
@@ -1410,6 +1413,51 @@ void PianoRollGridComponent::addDefaultNoteMenuItems(juce::PopupMenu& menu) cons
     menu.addSubMenu("Default Velocity", velocityMenu);
 }
 
+void PianoRollGridComponent::addArticulationMenu(juce::PopupMenu& menu, ClipId clipId) {
+    const auto* clip = ClipManager::getInstance().getClip(clipId);
+    const auto* track =
+        clip != nullptr ? TrackManager::getInstance().getTrack(clip->trackId) : nullptr;
+    if (track == nullptr)
+        return;
+    const auto choices = articulations::choicesFor(*track);
+    if (choices.empty())
+        return;
+
+    std::map<ClipId, std::vector<EventId>> selected;
+    juce::StringArray names;
+    for (const auto& component : noteComponents_) {
+        const auto* source = ClipManager::getInstance().getClip(component->getSourceClipId());
+        if (!component->isSelected() || source == nullptr ||
+            component->getNoteIndex() >= source->midiNotes.size())
+            continue;
+        const auto& note = source->midiNotes[component->getNoteIndex()];
+        selected[source->id].push_back(note.id);
+        names.addIfNotAlreadyThere(articulations::ofNote(note));
+    }
+
+    const auto choose = [selected](const juce::String& name) {
+        return [selected, name] {
+            CompoundOperationScope scope("Set Note Articulation");
+            for (const auto& [id, notes] : selected)
+                articulations::setNotes(id, notes, name);
+        };
+    };
+    const auto isTicked = [&names](const juce::String& name) {
+        return names.size() == 1 && names[0] == name;
+    };
+    juce::PopupMenu submenu;
+    submenu.addItem("Follow the Lane", true, isTicked({}), choose({}));
+    submenu.addSeparator();
+    for (const auto& choice : choices) {
+        juce::PopupMenu::Item item(choice.name);
+        item.shortcutKeyDescription = choice.detail;
+        item.isTicked = isTicked(choice.name);
+        item.action = choose(choice.name);
+        submenu.addItem(std::move(item));
+    }
+    menu.addSubMenu("Articulation", submenu, !selected.empty() && !track->frozen);
+}
+
 bool PianoRollGridComponent::handleDefaultNoteMenuResult(int result) {
     if (result == 100) {
         defaultNoteLengthBeats_ = 0.0;
@@ -1730,8 +1778,6 @@ void PianoRollGridComponent::updateSelectedNoteLengths(NoteComponent* draggedNot
     if (!clip)
         return;
 
-    constexpr double MIN_LENGTH = 1.0 / 16.0;
-
     for (auto& nc : noteComponents_) {
         if (nc.get() == draggedNote)
             continue;
@@ -1745,8 +1791,8 @@ void PianoRollGridComponent::updateSelectedNoteLengths(NoteComponent* draggedNot
             continue;
 
         const auto& note = clip->midiNotes[idx];
-        double newLength = juce::jmax(MIN_LENGTH, note.lengthBeats + lengthDelta);
-        updateNotePosition(nc.get(), note.startBeat, note.noteNumber, newLength);
+        const auto resized = resizedMidiNote(note, lengthDelta, false);
+        updateNotePosition(nc.get(), resized.startBeat, note.noteNumber, resized.lengthBeats);
     }
     rebuildSelectedPitchRows();
 }
@@ -1761,9 +1807,6 @@ void PianoRollGridComponent::updateSelectedNoteLeftResize(NoteComponent* dragged
     if (!clip)
         return;
 
-    constexpr double MIN_LENGTH = 1.0 / 16.0;
-    double beatDelta = -lengthDelta;  // Start shifts opposite to length change
-
     for (auto& nc : noteComponents_) {
         if (nc.get() == draggedNote)
             continue;
@@ -1777,9 +1820,8 @@ void PianoRollGridComponent::updateSelectedNoteLeftResize(NoteComponent* dragged
             continue;
 
         const auto& note = clip->midiNotes[idx];
-        double newLength = juce::jmax(MIN_LENGTH, note.lengthBeats + lengthDelta);
-        double newStart = juce::jmax(0.0, note.startBeat + beatDelta);
-        updateNotePosition(nc.get(), newStart, note.noteNumber, newLength);
+        const auto resized = resizedMidiNote(note, lengthDelta, true);
+        updateNotePosition(nc.get(), resized.startBeat, note.noteNumber, resized.lengthBeats);
     }
     rebuildSelectedPitchRows();
 }
@@ -2235,6 +2277,8 @@ void PianoRollGridComponent::commitErase() {
 
 void PianoRollGridComponent::modifierKeysChanged(const juce::ModifierKeys& modifiers) {
     EditToolState::midiEditor().setAltHeld(modifiers.isAltDown());
+    if (pressedMark_ != nullptr)
+        interaction::replayDrag();
     // Pressing/releasing Alt while hovering must swap the cursor -- pencil
     // normally, bend while editing glides -- without waiting for a mouse move.
     if (isMouseOver() && !juce::Component::isMouseButtonDownAnywhere())
@@ -2398,71 +2442,17 @@ void PianoRollGridComponent::createNoteComponents() {
             noteComp->onNoteResized = [this, clipId](size_t index, double newLength,
                                                      bool fromStart) {
                 const auto* srcClip = ClipManager::getInstance().getClip(clipId);
-                if (!srcClip || index >= srcClip->midiNotes.size()) {
-                    if (onNoteResized)
-                        onNoteResized(clipId, index, newLength);
+                if (!srcClip || index >= srcClip->midiNotes.size() || !onNotesResized)
                     return;
-                }
 
-                // Compute length delta from the dragged note
-                double lengthDelta = newLength - srcClip->midiNotes[index].lengthBeats;
-                constexpr double MIN_LENGTH = 1.0 / 16.0;
+                std::vector<size_t> indices{index};
+                for (const auto& nc : noteComponents_)
+                    if (nc->getSourceClipId() == clipId && nc->isSelected() &&
+                        nc->getNoteIndex() != index)
+                        indices.push_back(nc->getNoteIndex());
 
-                // Collect all selected notes into a batch resize
-                std::vector<std::pair<size_t, double>> resizes;
-                resizes.emplace_back(index, newLength);
-
-                // For left-resize, also collect start position moves
-                // (start shifts by -lengthDelta to keep the right edge fixed)
-                std::vector<MoveMultipleMidiNotesCommand::NoteMove> moves;
-                if (fromStart) {
-                    double beatDelta = -lengthDelta;
-                    const auto& draggedNote = srcClip->midiNotes[index];
-                    moves.push_back({index, juce::jmax(0.0, draggedNote.startBeat + beatDelta),
-                                     draggedNote.noteNumber});
-                }
-
-                for (auto& nc : noteComponents_) {
-                    if (nc->getSourceClipId() != clipId)
-                        continue;
-                    if (nc->getNoteIndex() == index)
-                        continue;
-                    if (!nc->isSelected())
-                        continue;
-
-                    size_t otherIndex = nc->getNoteIndex();
-                    if (otherIndex >= srcClip->midiNotes.size())
-                        continue;
-
-                    double otherNewLength = juce::jmax(
-                        MIN_LENGTH, srcClip->midiNotes[otherIndex].lengthBeats + lengthDelta);
-                    resizes.emplace_back(otherIndex, otherNewLength);
-
-                    if (fromStart) {
-                        double beatDelta = -lengthDelta;
-                        const auto& otherNote = srcClip->midiNotes[otherIndex];
-                        moves.push_back({otherIndex,
-                                         juce::jmax(0.0, otherNote.startBeat + beatDelta),
-                                         otherNote.noteNumber});
-                    }
-                }
-
-                if (fromStart && !moves.empty() && resizes.size() > 1) {
-                    // Left-resize with multi-selection: compound move+resize as one undo step
-                    if (onLeftResizeMultipleNotes)
-                        onLeftResizeMultipleNotes(clipId, std::move(moves), std::move(resizes));
-                } else if (fromStart && resizes.size() == 1) {
-                    // Left-resize single note: compound move+resize
-                    if (!moves.empty() && onNoteMoved)
-                        onNoteMoved(clipId, moves[0].noteIndex, moves[0].newStartBeat,
-                                    moves[0].newNoteNumber);
-                    if (onNoteResized)
-                        onNoteResized(clipId, index, newLength);
-                } else if (resizes.size() > 1 && onMultipleNotesResized) {
-                    onMultipleNotesResized(clipId, std::move(resizes));
-                } else if (onNoteResized) {
-                    onNoteResized(clipId, index, newLength);
-                }
+                onNotesResized(clipId, std::move(indices),
+                               newLength - srcClip->midiNotes[index].lengthBeats, fromStart);
             };
 
             noteComp->onNoteDeleted = [this, clipId](size_t index) {
@@ -2565,6 +2555,7 @@ void PianoRollGridComponent::createNoteComponents() {
                 }
                 menu.addItem(14, "Legato", selectedIndices.size() >= 2);
                 menu.addItem(15, "Slice...", !selectedIndices.empty());
+                addArticulationMenu(menu, clipId);
 
                 menu.showMenuAsync(
                     juce::PopupMenu::Options(), [this, clipId, indices = std::move(selectedIndices),

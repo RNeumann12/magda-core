@@ -315,8 +315,7 @@ void TrackContentPanel::setController(TimelineController* controller) {
         scrollX_ = state.zoom.scrollX;
         displayMode = state.display.timeDisplayMode;
         tempoBPM = state.tempo.bpm;
-        timeSignatureNumerator = state.tempo.timeSignatureNumerator;
-        timeSignatureDenominator = state.tempo.timeSignatureDenominator;
+        timeSignatures_ = state.tempo.timeSignatures();
         markers_ = state.markers;
 
         repaintVisible();
@@ -365,8 +364,8 @@ void TrackContentPanel::timelineStateChanged(const TimelineState& state, ChangeF
     if (hasFlag(changes, ChangeFlags::Selection)) {
         refreshCursorFromMouse();
     }
-    timeSignatureNumerator = state.tempo.timeSignatureNumerator;
-    timeSignatureDenominator = state.tempo.timeSignatureDenominator;
+    if (hasFlag(changes, ChangeFlags::Tempo))
+        timeSignatures_ = state.tempo.timeSignatures();
 
     // Manage edit cursor blink timer (unconditional)
     if (state.editCursorBeats >= 0) {
@@ -723,12 +722,6 @@ void TrackContentPanel::setTimeDisplayMode(TimeDisplayMode mode) {
 
 void TrackContentPanel::setTempo(double bpm) {
     tempoBPM = clampBpm(bpm);
-    repaintVisible();
-}
-
-void TrackContentPanel::setTimeSignature(int numerator, int denominator) {
-    timeSignatureNumerator = clampTimeSignatureValue(numerator);
-    timeSignatureDenominator = clampTimeSignatureValue(denominator);
     repaintVisible();
 }
 
@@ -1210,13 +1203,34 @@ bool TrackContentPanel::isOnSelectionEdge(int x, int y, bool& isLeftEdge) const 
     return true;
 }
 
+void TrackContentPanel::resizeTimeSelection(const juce::MouseEvent& event) {
+    double newStart = moveSelectionOriginalStartBeats;
+    double newEnd = moveSelectionOriginalEndBeats;
+
+    // Within the threshold it is a click, which leaves the edge where it was.
+    if (event.getDistanceFromDragStart() > DRAG_THRESHOLD) {
+        double beats = pixelToBeats(event.x);
+        if (snapBeatsToGrid && !snapBypass_.update(event.mods))
+            beats = snapBeatsToGrid(beats);
+
+        const double minBeats = 0.1 * tempoBPM / 60.0;
+        if (currentDragType_ == DragType::ResizeSelectionLeft)
+            newStart = juce::jlimit(0.0, newEnd - minBeats, beats);
+        else
+            newEnd = juce::jlimit(newStart + minBeats, timelineLengthBeats(), beats);
+    }
+
+    if (onTimeSelectionBeatsChanged)
+        onTimeSelectionBeatsChanged(newStart, newEnd, moveSelectionOriginalTracks);
+}
+
 bool TrackContentPanel::tryBeginTimeSelectionGrab(const juce::MouseEvent& event) {
     if (!timelineController || !timelineController->getState().selection.isActive())
         return false;
 
     bool isLeftEdge = false;
     if (isOnSelectionEdge(event.x, event.y, isLeftEdge)) {
-        // On the edge of the selection - prepare to resize (and trim clips).
+        // The edge resizes the selection only; moving it is what cuts clips.
         const auto& selection = timelineController->getState().selection;
         isMovingSelection = false;
         isCopyingSelection_ = false;
@@ -1227,28 +1241,6 @@ bool TrackContentPanel::tryBeginTimeSelectionGrab(const juce::MouseEvent& event)
         moveSelectionOriginalStartBeats = selection.startBeats;
         moveSelectionOriginalEndBeats = selection.endBeats;
         moveSelectionOriginalTracks = selection.trackIndices;
-
-        // Capture all clips within the time selection for trimming
-        originalClipsInSelection_.clear();
-        const auto& clips = ClipManager::getInstance().getArrangementClips();
-        for (const auto& clip : clips) {
-            auto it = std::ranges::find(visibleTrackIds_, clip.trackId);
-            if (it == visibleTrackIds_.end())
-                continue;
-
-            int trackIndex = static_cast<int>(std::distance(visibleTrackIds_.begin(), it));
-            if (!selection.includesTrack(trackIndex))
-                continue;
-
-            if (clip.placement.startBeat < selection.endBeats &&
-                clip.placement.endBeat() > selection.startBeats) {
-                ClipOriginalData data;
-                data.originalStartBeat = clip.placement.startBeat;
-                data.originalLengthBeats = clip.placement.lengthBeats;
-                data.originalTrackId = clip.trackId;
-                originalClipsInSelection_[clip.id] = data;
-            }
-        }
         return true;
     }
 
@@ -1275,6 +1267,8 @@ bool TrackContentPanel::tryBeginTimeSelectionGrab(const juce::MouseEvent& event)
 }
 
 void TrackContentPanel::mouseDown(const juce::MouseEvent& event) {
+    snapBypass_.press(event.mods);
+
     // Grab keyboard focus so we can receive key events (like 'B' for blade)
     grabKeyboardFocus();
 
@@ -1487,32 +1481,7 @@ void TrackContentPanel::mouseDrag(const juce::MouseEvent& event) {
 
     if (currentDragType_ == DragType::ResizeSelectionLeft ||
         currentDragType_ == DragType::ResizeSelectionRight) {
-        // Resizing time selection edge
-        double currentBeats = pixelToBeats(event.x);
-
-        // Apply snap to grid if callback is set
-        if (snapBeatsToGrid) {
-            currentBeats = snapBeatsToGrid(currentBeats);
-        }
-
-        double newStart = moveSelectionOriginalStartBeats;
-        double newEnd = moveSelectionOriginalEndBeats;
-        const double minBeats = 0.1 * tempoBPM / 60.0;
-        const double maxBeats = timelineLengthBeats();
-
-        if (currentDragType_ == DragType::ResizeSelectionLeft) {
-            // Resizing left edge
-            newStart = juce::jlimit(0.0, moveSelectionOriginalEndBeats - minBeats, currentBeats);
-        } else {
-            // Resizing right edge
-            newEnd =
-                juce::jlimit(moveSelectionOriginalStartBeats + minBeats, maxBeats, currentBeats);
-        }
-
-        // Update time selection visually
-        if (onTimeSelectionBeatsChanged) {
-            onTimeSelectionBeatsChanged(newStart, newEnd, moveSelectionOriginalTracks);
-        }
+        resizeTimeSelection(event);
     } else if (isMovingSelection) {
         // Split clips at selection boundaries on first drag motion; a copy leaves them whole.
         if (needsSplitOnFirstDrag_) {
@@ -1530,7 +1499,7 @@ void TrackContentPanel::mouseDrag(const juce::MouseEvent& event) {
         double newEnd = moveSelectionOriginalEndBeats + deltaBeats;
 
         // Apply snap to grid if callback is set
-        if (snapBeatsToGrid) {
+        if (snapBeatsToGrid && !snapBypass_.update(event.mods)) {
             double snappedStart = snapBeatsToGrid(newStart);
             double snapDelta = snappedStart - newStart;
             newStart = snappedStart;
@@ -1679,81 +1648,7 @@ void TrackContentPanel::mouseUp(const juce::MouseEvent& event) {
 
     if (currentDragType_ == DragType::ResizeSelectionLeft ||
         currentDragType_ == DragType::ResizeSelectionRight) {
-        // Finalize time selection resize and trim clips
-        double currentBeats = pixelToBeats(event.x);
-        if (snapBeatsToGrid) {
-            currentBeats = snapBeatsToGrid(currentBeats);
-        }
-
-        double newStart = moveSelectionOriginalStartBeats;
-        double newEnd = moveSelectionOriginalEndBeats;
-        const double minBeats = 0.1 * tempoBPM / 60.0;
-
-        if (currentDragType_ == DragType::ResizeSelectionLeft) {
-            newStart = juce::jlimit(0.0, moveSelectionOriginalEndBeats - minBeats, currentBeats);
-        } else {
-            newEnd = juce::jlimit(moveSelectionOriginalStartBeats + minBeats, timelineLengthBeats(),
-                                  currentBeats);
-        }
-
-        // Trim all captured clips to the new selection bounds using undo commands
-        auto& clipManager = ClipManager::getInstance();
-
-        // Collect all trim operations
-        std::vector<std::pair<ClipId, std::pair<double, bool>>> trimOperations;
-
-        for (const auto& [clipId, originalData] : originalClipsInSelection_) {
-            const auto* clip = clipManager.getClip(clipId);
-            if (!clip)
-                continue;
-
-            const double clipStart = clip->placement.startBeat;
-            const double clipEnd = clip->placement.endBeat();
-
-            // Check if clip overlaps with new selection
-            if (clipStart < newEnd && clipEnd > newStart) {
-                // Calculate new clip bounds (intersection of clip and selection)
-                double clipNewStart = std::max(clipStart, newStart);
-                double clipNewEnd = std::min(clipEnd, newEnd);
-                double newLength = clipNewEnd - clipNewStart;
-
-                if (newLength > 0.01 * tempoBPM / 60.0) {  // At least 10ms
-                    // Trim from left if needed
-                    if (clipNewStart > clipStart) {
-                        trimOperations.push_back({clipId, {newLength, true}});
-                    }
-                    // Trim from right if needed
-                    else if (clipNewEnd < clipEnd) {
-                        trimOperations.push_back({clipId, {newLength, false}});
-                    }
-                }
-            }
-        }
-
-        // Use compound operation if trimming multiple clips
-        if (trimOperations.size() > 1)
-            UndoManager::getInstance().beginCompoundOperation("Trim Clips");
-
-        for (const auto& [clipId, params] : trimOperations) {
-            auto cmd = std::make_unique<ResizeClipCommand>(clipId, BeatDuration{params.first},
-                                                           params.second, getTempo());
-            UndoManager::getInstance().executeCommand(std::move(cmd));
-        }
-
-        if (trimOperations.size() > 1)
-            UndoManager::getInstance().endCompoundOperation();
-
-        // Move edit cursor to the trimmed edge position
-        if (timelineController) {
-            const double cursorBeats =
-                currentDragType_ == DragType::ResizeSelectionLeft ? newStart : newEnd;
-            timelineController->dispatch(SetEditCursorEvent{cursorBeats});
-        }
-
-        // Update time selection to reflect new bounds
-        if (onTimeSelectionBeatsChanged) {
-            onTimeSelectionBeatsChanged(newStart, newEnd, moveSelectionOriginalTracks);
-        }
+        resizeTimeSelection(event);
 
         // Clear drag state
         currentDragType_ = DragType::None;
@@ -1761,7 +1656,6 @@ void TrackContentPanel::mouseUp(const juce::MouseEvent& event) {
         moveSelectionOriginalStartBeats = -1.0;
         moveSelectionOriginalEndBeats = -1.0;
         moveSelectionOriginalTracks.clear();
-        originalClipsInSelection_.clear();
         return;
     } else if (isMovingSelection) {
         // Calculate final beat delta to commit clips
@@ -1769,7 +1663,7 @@ void TrackContentPanel::mouseUp(const juce::MouseEvent& event) {
 
         // Apply same snap logic as in mouseDrag
         double newStart = moveSelectionOriginalStartBeats + deltaBeats;
-        if (snapBeatsToGrid) {
+        if (snapBeatsToGrid && !snapBypass_.update(event.mods)) {
             double snappedStart = snapBeatsToGrid(newStart);
             double snapDelta = snappedStart - newStart;
             deltaBeats += snapDelta;
@@ -2001,7 +1895,7 @@ void TrackContentPanel::mouseDoubleClick(const juce::MouseEvent& event) {
 void TrackContentPanel::createMidiClipAtPosition(TrackId trackId, double startBeat) {
     auto cmd = std::make_unique<CreateClipCommand>(
         ClipType::MIDI, trackId, BeatPosition{startBeat},
-        BeatDuration{beatsPerBar(timeSignatureNumerator, timeSignatureDenominator)});
+        BeatDuration{timeSignatures_.at(startBeat).barLength()});
     auto* cmdPtr = cmd.get();
     if (!UndoManager::getInstance().executeCommand(std::move(cmd)))
         return;
@@ -2038,11 +1932,11 @@ void TrackContentPanel::createMidiClipFromBeatRange(TrackId trackId, double star
     double end = juce::jmax(startBeat, endBeat);
     double length = end - start;
 
-    const double oneBarBeats = beatsPerBar(timeSignatureNumerator, timeSignatureDenominator);
+    const double oneBarBeats = timeSignatures_.at(start).barLength();
     if (length <= 0.000001) {
         length = oneBarBeats;
     } else {
-        const double gridBeats = getGridSpacingBeats ? getGridSpacingBeats() : 0.0;
+        const double gridBeats = getGridSpacingBeats ? getGridSpacingBeats(start) : 0.0;
         const double minBeats = gridBeats > 0.0 ? gridBeats : 1.0 / 16.0;
         length = juce::jmax(minBeats, length);
     }
@@ -2071,7 +1965,7 @@ void TrackContentPanel::paintClipDrawPreview(juce::Graphics& g) {
     double start = juce::jmin(drawingClipStartBeat_, drawingClipEndBeat_);
     double end = juce::jmax(drawingClipStartBeat_, drawingClipEndBeat_);
     if (end - start <= 0.000001)
-        end = start + beatsPerBar(timeSignatureNumerator, timeSignatureDenominator);
+        end = start + timeSignatures_.at(start).barLength();
 
     const int x = beatsToPixel(start);
     const int right = beatsToPixel(end);
@@ -2577,13 +2471,20 @@ void TrackContentPanel::modifierKeysChanged(const juce::ModifierKeys& modifiers)
     EditToolState::arrangement().setAltHeld(modifiers.isAltDown());
     refreshCursorFromMouse();
 
+    // The first drag of a move splits the clips, so it takes a real one.
+    if ((isMovingSelection && !needsSplitOnFirstDrag_) ||
+        currentDragType_ == DragType::ResizeSelectionLeft ||
+        currentDragType_ == DragType::ResizeSelectionRight)
+        interaction::replayDrag();
+
     // Cmd on a time-selection move or copy keeps what it lands on (#3664).
     if (isMovingSelection && juce::Component::isMouseButtonDownAnywhere()) {
         if (modifiers.isCommandDown()) {
             setMouseCursor(interaction::toJuceCursor(interaction::CursorKind::Overlap));
         } else {
-            const auto pos = getMouseXYRelative();
-            updateCursorForPosition(pos.x, pos.y);
+            setMouseCursor(interaction::toJuceCursor(isCopyingSelection_
+                                                         ? interaction::CursorKind::Copying
+                                                         : interaction::CursorKind::DraggingHand));
         }
     }
 }
@@ -3540,6 +3441,7 @@ void TrackContentPanel::updateAutomationLanePositions() {
 
             for (auto& entry : automationLaneComponents_) {
                 if (entry.trackId == trackId && entry.laneId == laneId) {
+                    entry.component->setVerticalZoom(verticalZoom);
                     entry.component->setBounds(0, y, getWidth(), height);
                     entry.component->setPixelsPerBeat(currentZoom);
                     entry.component->setScrollX(scrollX_);

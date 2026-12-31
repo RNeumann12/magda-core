@@ -9,6 +9,7 @@
 
 #include "../core/PluginParameterConfigStore.hpp"
 #include "../core/TrackRole.hpp"
+#include "../project/TimeSignatureEditForm.hpp"
 #include "remote_api_scope_policy.hpp"
 #include "remote_diagnostics_schemas.hpp"
 #include "remote_edit_operations.hpp"
@@ -356,11 +357,19 @@ const juce::var& projectSchema() {
             "loopStartBeats":{"type":"number","minimum":0},
             "loopEndBeats":{"type":"number","minimum":0},
             "dirty":{"type":"boolean"},
-            "hasSaveTarget":{"type":"boolean"}
+            "hasSaveTarget":{"type":"boolean"},
+            "timeSignatureChanges":{"type":"array","items":{"type":"object",
+                "properties":{
+                    "bar":{"type":"integer","minimum":2},
+                    "numerator":{"type":"integer","minimum":1,"maximum":32},
+                    "denominator":{"type":"integer","enum":[1,2,4,8,16,32]}
+                },
+                "required":["bar","numerator","denominator"],"additionalProperties":false}}
         },
         "required":["open","path","name","tempo","timeSignatureNumerator","timeSignatureDenominator",
                     "sampleRate","timelineLengthBars","keyRoot","keyQuality","loopEnabled",
-                    "loopStartBeats","loopEndBeats","dirty","hasSaveTarget"],
+                    "loopStartBeats","loopEndBeats","dirty","hasSaveTarget",
+                    "timeSignatureChanges"],
         "additionalProperties":false
     })json");
     return value;
@@ -1233,9 +1242,10 @@ const juce::var& transportSchema() {
             "playing":{"type":"boolean"},
             "recording":{"type":"boolean"},
             "loopEnabled":{"type":"boolean"},
-            "positionBeats":{"type":"number","minimum":0}
+            "positionBeats":{"type":"number","minimum":0},
+            "metronomeEnabled":{"type":"boolean"}
         },
-        "required":["playing","recording","loopEnabled","positionBeats"],
+        "required":["playing","recording","loopEnabled","positionBeats","metronomeEnabled"],
         "additionalProperties":false
     })json");
     return value;
@@ -1515,10 +1525,10 @@ const juce::var& remoteJobSchema() {
 /// The topic names, spelled once. Kept in step with `magda::remote::Topic` by
 /// the round-trip test over `parseTopic`, which fails the moment the two drift.
 const char* kTopicEnumJson =
-    R"json({"type":"array","minItems":1,"maxItems":11,
+    R"json({"type":"array","minItems":1,"maxItems":13,
             "items":{"type":"string","enum":["project","tracks","clips","devices","selection",
-                                             "transport","session","automation","jobs","meters",
-                                             "playhead"]}})json";
+                                             "transport","session","automation","jobs","focused",
+                                             "view","meters","playhead"]}})json";
 
 juce::var topicListSchema() {
     return parseSchema(kTopicEnumJson);
@@ -2083,6 +2093,7 @@ juce::var toJson(const ProjectDto& dto) {
     object->setProperty("loopEndBeats", dto.loopEndBeats);
     object->setProperty("dirty", dto.dirty);
     object->setProperty("hasSaveTarget", dto.hasSaveTarget);
+    object->setProperty("timeSignatureChanges", timeSignatureChangesJson(dto.timeSignatureChanges));
     return object;
 }
 
@@ -2429,6 +2440,23 @@ juce::var toJson(const TransportDto& dto) {
     object->setProperty("recording", dto.recording);
     object->setProperty("loopEnabled", dto.loopEnabled);
     object->setProperty("positionBeats", dto.positionBeats);
+    object->setProperty("metronomeEnabled", dto.metronomeEnabled);
+    return object;
+}
+
+juce::var toJson(const FocusedDto& dto) {
+    juce::Array<juce::var> macros;
+    for (const auto& entry : dto.macros) {
+        auto* macro = new juce::DynamicObject();
+        macro->setProperty("index", entry.index);
+        macro->setProperty("name", entry.name);
+        macro->setProperty("value", entry.value);
+        macros.add(macro);
+    }
+    auto* object = new juce::DynamicObject();
+    object->setProperty("hasFocus", dto.hasFocus);
+    object->setProperty("name", dto.name);
+    object->setProperty("macros", macros);
     return object;
 }
 
@@ -2677,6 +2705,9 @@ std::optional<ProjectDto> projectFromJson(const juce::var& json, Error& error) {
     dto.loopEndBeats = static_cast<double>(json["loopEndBeats"]);
     dto.dirty = static_cast<bool>(json["dirty"]);
     dto.hasSaveTarget = static_cast<bool>(json["hasSaveTarget"]);
+    for (const auto& item : *json["timeSignatureChanges"].getArray())
+        dto.timeSignatureChanges.push_back(
+            {readInt(item, "bar"), readInt(item, "numerator"), readInt(item, "denominator")});
     return dto;
 }
 
@@ -3478,6 +3509,18 @@ OperationRegistry::OperationRegistry() {
             },"additionalProperties":false
         })json"),
         timelineImageResult);
+    const auto viewResult = parseSchema(R"json({"type":"object","properties":{
+        "view":{"type":"string","enum":["session","arrange","mix","master"]}
+    },"required":["view"],"additionalProperties":false})json");
+    add("view.get", "Get which view MAGDA's main window shows", OperationAccess::Read,
+        &handlers::viewGet, emptyObjectSchema(), viewResult);
+    add("view.set", "Switch MAGDA's main window to the session, arrange or mix view",
+        OperationAccess::Write, &handlers::viewSet, operationInputSchema(R"json({
+            "type":"object","properties":{
+                "view":{"type":"string","enum":["session","arrange","mix"]}
+            },"required":["view"],"additionalProperties":false
+        })json"),
+        viewResult);
     auto screenshotResult = parseSchema(R"json({"type":"object","properties":{
         "windowNames":{"type":"array","items":{"type":"string"}},
         "uncapturedWindowNames":{"type":"array","items":{"type":"string"}}
@@ -3728,6 +3771,21 @@ OperationRegistry::OperationRegistry() {
             "required":["trackId"],"additionalProperties":false
         })json"),
         okResult);
+    add("tracks.duplicate",
+        "Duplicate a track next to it, with its clips and devices unless told to leave them out",
+        OperationAccess::Write, &handlers::tracksDuplicate, operationInputSchema(R"json({
+            "type":"object",
+            "properties":{
+                "trackId":{"type":"integer","minimum":0},
+                "content":{"type":"boolean"},
+                "devices":{"type":"boolean"}
+            },
+            "required":["trackId"],"additionalProperties":false
+        })json"),
+        operationInputSchema(R"json({
+            "type":"object","properties":{"trackId":{"type":"integer","minimum":0}},
+            "required":["trackId"],"additionalProperties":false
+        })json"));
     add("tracks.group", "Group tracks under a new group track", OperationAccess::Write,
         &handlers::tracksGroup, operationInputSchema(R"json({
             "type":"object",
@@ -4884,6 +4942,12 @@ OperationRegistry::OperationRegistry() {
         transportSchema());
     add("transport.setLoopEnabled", "Set transport loop state", OperationAccess::Write,
         &handlers::transportSetLoopEnabled, operationInputSchema(R"json({
+            "type":"object","properties":{"enabled":{"type":"boolean"}},
+            "required":["enabled"],"additionalProperties":false
+        })json"),
+        transportSchema());
+    add("transport.setMetronomeEnabled", "Turn the metronome on or off", OperationAccess::Write,
+        &handlers::transportSetMetronomeEnabled, operationInputSchema(R"json({
             "type":"object","properties":{"enabled":{"type":"boolean"}},
             "required":["enabled"],"additionalProperties":false
         })json"),

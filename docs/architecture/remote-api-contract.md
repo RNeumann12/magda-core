@@ -294,8 +294,12 @@ A marker edit comes as `markers.setAll`, the whole marker list with each
 marker's `id`, `name`, `beat` and `colourArgb`. A repeated id fails with
 `validation_failed` and two markers at one beat with `conflict`.
 `project.setTempo` and `project.setTimeSignature` are undo steps and publish
-themselves. Creating an automation lane through `automation.createLane` is an
-undo step too.
+themselves. So does `project.setTimeSignatureChanges` (#3858), which takes
+`changes`, every time signature change after bar 1 with its `bar`, `numerator`
+and `denominator`, and replaces them all. `project.get` lists them as
+`timeSignatureChanges`. Bars are numbered from 1, and a bar listed twice fails
+with `validation_failed`. Creating an automation lane through
+`automation.createLane` is an undo step too.
 
 A track-tree edit comes as `tracks.setLayout` (#3540). It takes `tracks`, every
 track in project order with its `parentId`, its `childIds` in order and its
@@ -307,6 +311,9 @@ with `validation_failed` when the layout misses or repeats a track, a parent is
 not a group, a parent's `childIds` and its children's `parentId` disagree, or a
 track is its own ancestor. Duplicating a track, creating a track with a device
 and adding the chord track publish the `tracks.restore` of what they made.
+`tracks.duplicate` duplicates `trackId` next to it and returns the new
+`trackId`; `content: false` leaves out its clips and `devices: false` its
+devices.
 
 `tracks.setEnabled` switches a track on or off by `trackId` and `enabled`;
 switching on a track that holds a device this build cannot load fails with
@@ -1153,11 +1160,26 @@ and revision-neutral; only materialized clips advance the project revision.
 Session subscribers receive the runtime transitions, and clip creation
 invalidates both `clips` and `session`.
 
+## View, metronome and focused device
+
+`view.get` answers which view the main window shows: `session`, `arrange`, `mix`,
+or `master` where an extension provides one. `view.set` switches between the
+first three. It is edit-scoped, adds no undo step and does not advance the
+revision. It fails with `conflict` while the current view is one the user has to
+leave in MAGDA first. The `view` topic follows it.
+
+`transport.get` and the `transport` topic carry `metronomeEnabled`, and
+`transport.setMetronomeEnabled` sets it.
+
+The `focused` topic carries `focused.get`: the focused device or rack and its
+macros. Focusing another device on the same track changes nothing in
+`selection.get`, so this topic is the only one that reports it.
+
 ## Subscriptions
 
-Eleven topics partition what a client can watch: `project`, `tracks`, `clips`,
+Thirteen topics partition what a client can watch: `project`, `tracks`, `clips`,
 `devices`, `selection`, `transport`, `session`, `automation`, owner-specific
-`jobs`, and the two continuous ones, `meters` and `playhead`.
+`jobs`, `focused`, `view`, and the two continuous ones, `meters` and `playhead`.
 
 `subscriptions.subscribe`, `.unsubscribe`, `.list`, and `.resync` are declared in
 the registry like any other operation and marked `transportScoped: true`. They
@@ -1185,8 +1207,8 @@ A pushed change is one envelope, independent of the transport that carries it:
   identities only — an id, or `{trackId, sceneIndex}` for a session slot. Apply
   `added` and `updated` as upserts keyed by id: a client may legitimately be sent
   a change it already has, and doing so must be harmless. For `project`,
-  `transport`, `selection`, `devices`, and `jobs` the payload is the topic's full
-  state, because there is nothing useful to diff (and a job baseline belongs to
+  `transport`, `selection`, `devices`, `jobs`, `focused` and `view` the payload is
+  the topic's full state, because there is nothing useful to diff (and a job baseline belongs to
   one connection rather than the shared project).
 - A change to the `session` scene or track envelope (scene metadata/order,
   active clip, or playback mode) is sent as a fresh `session.get` snapshot.

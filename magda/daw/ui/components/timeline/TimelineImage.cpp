@@ -55,17 +55,18 @@ int depthOf(const TrackInfo& track) {
 }  // namespace
 
 TimelineImage drawTimelineImage(const TimelineImageRequest& request, const TimelineState& state) {
-    const double beatsPerBar = state.tempo.beatsPerBar();
+    const auto signatures = state.tempo.timeSignatures();
     // Bottom to top, as the arrange view stacks overlapping clips (#3664).
     auto clips = ClipManager::getInstance().getArrangementClips();
     std::ranges::sort(clips, clipSitsBelow);
-    double lastBeat = beatsPerBar * 8.0;
+    double lastBeat = signatures.barStart(8);
     for (const auto& clip : clips)
         lastBeat = std::max(lastBeat, clip.placement.endBeat());
 
     TimelineImage result;
     result.startBeat = std::max(0.0, request.startBeat);
-    result.endBeat = request.endBeat.value_or(std::max(lastBeat, result.startBeat) + beatsPerBar);
+    lastBeat = std::max(lastBeat, result.startBeat);
+    result.endBeat = request.endBeat.value_or(lastBeat + signatures.at(lastBeat).barLength());
 
     auto& tracks = TrackManager::getInstance();
     std::vector<const TrackInfo*> rows;
@@ -94,13 +95,12 @@ TimelineImage drawTimelineImage(const TimelineImageRequest& request, const Timel
     g.fillRect(0, 0, width, kRulerHeight);
     const auto text = ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY);
     const auto separator = ActiveTheme::getColour(ActiveTheme::TRACK_SEPARATOR);
-    // Bars from the tempo map, so a meter change moves every bar line after it.
-    const int firstBar = state.barPositionAt(result.startBeat).bar;
-    const int lastBar = state.barPositionAt(result.endBeat).bar + 1;
+    const int firstBar = signatures.barAt(result.startBeat);
+    const int lastBar = signatures.firstBarFrom(result.endBeat);
     const int labelEvery = std::max(1, (lastBar - firstBar + 31) / 32);
     g.setFont(juce::FontOptions(11.0f));
     for (int bar = firstBar; bar <= lastBar; ++bar) {
-        const double beat = state.barStartBeat(bar);
+        const double beat = signatures.barStart(bar);
         if (beat < result.startBeat || beat > result.endBeat)
             continue;
         const auto x = static_cast<int>(xOf(beat));

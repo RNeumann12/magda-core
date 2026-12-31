@@ -32,6 +32,7 @@
 #include "ui/components/chain/DeviceSlotComponent.hpp"
 #include "ui/components/chain/RackComponent.hpp"
 #include "ui/components/chain/compiled/CompiledEqBandLayout.hpp"
+#include "ui/components/chain/compiled/CompiledEqCurveView.hpp"
 #include "ui/components/chain/compiled/CompiledFilterCurveView.hpp"
 #include "ui/components/chain/compiled/CompiledMultibandBandLayout.hpp"
 #include "ui/components/chain/custom_ui/FMUI.hpp"
@@ -730,6 +731,37 @@ int runCheck() {
             }
         }
         {
+            // The S on a band's chip solos it, one band at a time, and leaves its switch alone
+            // (#3301).
+            using Eq = magda::daw::audio::compiled::MagdaEqCompiledPlugin;
+            const auto eq = std::make_shared<Eq>();
+            CompiledEqCurveView view(Eq::xmlTypeName);
+            view.setSize(724, 200);
+            view.setCompiledPlugin(eq);
+            int written = 0;
+            view.setOnParameterChanged([&](int, float) { ++written; });
+            auto& curve = *view.expandablePart();
+            const auto chips =
+                EqBandEditorGeometry::of(view.getLocalBounds()).chips - curve.getPosition();
+            const auto clickSolo = [&](int band) {
+                const auto at = EqBandEditorGeometry::chipSolo(
+                                    EqBandEditorGeometry::chip(chips, band, Eq::kBandCount))
+                                    .getCentre();
+                const auto now = juce::Time::getCurrentTime();
+                curve.mouseDown(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),
+                                                 at, juce::ModifierKeys::leftButtonModifier, 0.0f,
+                                                 0.0f, 0.0f, 0.0f, 0.0f, &curve, &curve, now, at,
+                                                 now, 1, false));
+            };
+            clickSolo(3);
+            check(eq->soloBand() == 3, "the S on an EQ chip did not solo its band");
+            clickSolo(6);
+            check(eq->soloBand() == 6, "soloing another EQ band did not move the solo");
+            clickSolo(6);
+            check(eq->soloBand() == Eq::kNoSolo, "a second click did not end the EQ solo");
+            check(written == 0, "soloing an EQ band changed a parameter");
+        }
+        {
             // External Insert at the chain's 172 px body: its rows stand clear of each other, and
             // the knobs fit in every control style (#3212).
             const juce::Rectangle<int> body(0, 0, 574, 172);
@@ -995,8 +1027,8 @@ int runCheck() {
             snapshot(slot, "pianoforte-short");
             // Macros and Mods top the strip on MAGDA's own devices too (#3827).
             slot.setSize(slot.getPreferredWidth(), 200);
-            check(button(slot, "Macro").getBounds() == juce::Rectangle<int>(6, 35, 24, 20) &&
-                      button(slot, "Mod").getBounds() == juce::Rectangle<int>(6, 59, 24, 20),
+            check(button(slot, "Macro").getBounds() == juce::Rectangle<int>(6, 7, 24, 20) &&
+                      button(slot, "Mod").getBounds() == juce::Rectangle<int>(6, 31, 24, 20),
                   "a device's modulation buttons aren't at the top of its strip");
         }
         for (const auto& [pluginId, panels] :
@@ -1032,7 +1064,8 @@ int runCheck() {
                   "a hidden panel isn't kept with the device");
         }
         {
-            // A hosted plug-in is one width, its left-hand buttons in the sidebar (#3827).
+            // A hosted plug-in has two columns until they're full, then four; its left-hand
+            // buttons stand in the sidebar (#3827).
             DeviceInfo plugin;
             plugin.name = "Rhythmia";
             plugin.format = PluginFormat::VST3;
@@ -1041,7 +1074,8 @@ int runCheck() {
             plugin.sidechainPort = {.kind = SidechainPort::Kind::Audio, .channels = 2};
             plugin.multiOut.isMultiOut = true;
             const std::array names{"Cutoff", "Resonance", "Drive",   "Env amount", "Attack",
-                                   "Decay",  "Sustain",   "Release", "LFO 1 rate"};
+                                   "Decay",  "Sustain",   "Release", "LFO 1 rate", "LFO 1 depth",
+                                   "Detune", "Noise",     "Pan",     "Volume"};
             for (const auto* name : names) {
                 ParameterInfo parameter;
                 parameter.paramIndex = static_cast<int>(plugin.parameters.size());
@@ -1056,7 +1090,7 @@ int runCheck() {
                   "a MIDI plug-in is another width");
             const auto path =
                 ChainNodePath::topLevelDevice(track, tracks.addDeviceToTrack(track, plugin));
-            for (const int shownCount : {0, 5, 9}) {
+            for (const int shownCount : {0, 5, 9, 14}) {
                 auto shown = plugin;
                 for (int i = 0; i < shownCount; ++i)
                     shown.visibleParameters.push_back(i);
@@ -1064,10 +1098,12 @@ int runCheck() {
                 slot.setVisible(true);
                 slot.setNodePath(path);
                 slot.updateFromDevice(shown);
-                for (const int height : {200, 250}) {
-                    check(slot.getPreferredWidth() == 292, "a plug-in's width moved");
+                for (const int height : {250, 200}) {
                     slot.setSize(slot.getPreferredWidth(), height);
                     juce::MessageManager::getInstance()->runDispatchLoopUntil(20);
+                    slot.setSize(slot.getPreferredWidth(), height);
+                    check(slot.getPreferredWidth() == (shownCount > 8 ? 366 : 292),
+                          "a plug-in isn't as wide as its columns");
                     int bottom = 0;
                     for (const auto* name : {"Macro", "Mod", "Sidechain", "MultiOut"}) {
                         const auto& control = button(slot, name);
@@ -1080,10 +1116,13 @@ int runCheck() {
                     }
                     snapshot(slot, "plugin-" + juce::String(shownCount) + "-");
                 }
-                if (shownCount == 9) {
+                if (shownCount == 9)
+                    check(findUI<ParamHostComponent>(slot)->getTotalPages() == 1,
+                          "nine parameters don't share a page");
+                if (shownCount == 14) {
                     auto* grid = findUI<ParamHostComponent>(slot);
                     check(grid != nullptr && grid->getTotalPages() == 2,
-                          "nine knobs aren't two pages");
+                          "fourteen parameters aren't two pages");
                     const auto arrow = button(slot, "Next page").getBounds();
                     check(arrow.getWidth() == 32 &&
                               arrow.getY() > button(slot, "Previous page").getBottom(),
@@ -1099,6 +1138,18 @@ int runCheck() {
                     press(button(slot, "Previous page"));
                     juce::MessageManager::getInstance()->runDispatchLoopUntil(50);
                     check(grid->getCurrentPage() == 0, "the previous arrow didn't turn the page");
+
+                    // Locate jumps to a touched parameter's page, and the arrows follow it there.
+                    grid->setLearnMode(true);
+                    static_cast<TrackManagerListener&>(slot).deviceParameterChanged(path, 13, 0.9f);
+                    grid->setLearnMode(false);
+                    check(grid->getCurrentPage() == 1, "Locate didn't jump to the parameter");
+                    check(button(slot, "Previous page").isEnabled() &&
+                              !button(slot, "Next page").isEnabled(),
+                          "the page arrows missed Locate's jump");
+                    press(button(slot, "Previous page"));
+                    juce::MessageManager::getInstance()->runDispatchLoopUntil(50);
+                    check(grid->getCurrentPage() == 0, "can't page back after Locate's jump");
                 }
                 // The strip stays at the left edge, so a panel never moves its own button.
                 auto& macro = button(slot, "Macro");
@@ -1106,6 +1157,10 @@ int runCheck() {
                 press(macro);
                 slot.setSize(slot.getPreferredWidth(), slot.getHeight());
                 check(macro.getBounds() == closed, "the Macros panel moved its button");
+                const auto* panel = findUI<MacroPanelComponent>(slot);
+                check(panel != nullptr && panel->getY() == 1 &&
+                          panel->getBottom() == slot.getHeight() - 1,
+                      "the Macros panel isn't the device's full height");
                 juce::MessageManager::getInstance()->runDispatchLoopUntil(300);
                 snapshot(slot, "plugin-macros-" + juce::String(shownCount) + "-");
                 press(macro);
@@ -1689,6 +1744,67 @@ int runCheck() {
             selection.clearNoteSelection();
             check(editor.keyPressed(juce::KeyPress(juce::KeyPress::deleteKey)),
                   "Delete with no hit selected reaches the clip");
+        }
+        {
+            // Monitor Correction is a green chip in the chain header and the inspector while on.
+            daw::ui::TrackChainContent chain;
+            juce::Component header;
+            header.setSize(1200, 28);
+            selection.selectTrack(MASTER_TRACK_ID);
+            chain.trackSelectionChanged(MASTER_TRACK_ID);
+            chain.populateHeader(header);
+            chain.layoutHeader(header.getLocalBounds());
+            MasterInspectorView inspector;
+            inspector.setSize(300, 700);
+            inspector.refresh();
+
+            juce::Button* toggle = nullptr;
+            for (auto* child : header.getChildren())
+                if (child->getName() == "MonitorCorrection")
+                    toggle = dynamic_cast<juce::Button*>(child);
+            auto* chip = findUI<MonitorCorrectionButton>(inspector);
+            check(toggle != nullptr && toggle->isVisible(), "the master header has no toggle");
+            check(chip != nullptr && chip->isVisible() && !chip->getBounds().isEmpty(),
+                  "the inspector has no Monitor Correction button");
+
+            const auto greenPixels = [](juce::Component& button) {
+                const auto image = button.createComponentSnapshot(button.getLocalBounds());
+                int green = 0;
+                for (int y = 0; y < image.getHeight(); ++y)
+                    for (int x = 0; x < image.getWidth(); ++x) {
+                        const auto colour = image.getPixelAt(x, y);
+                        green += colour.getGreen() > colour.getRed() + 15 &&
+                                 colour.getGreen() > colour.getBlue() + 5;
+                    }
+                return green;
+            };
+            check(greenPixels(*toggle) == 0 && greenPixels(*chip) == 0,
+                  "Monitor Correction is green with no device");
+            snapshot(inspector, "correction-none-inspector");
+
+            chip->onClick();
+            const auto id = tracks.findPostFxDevice(MASTER_TRACK_ID, "magda_monitor_correction");
+            check(id != INVALID_DEVICE_ID, "the inspector's button does not add the device");
+            const auto path = ChainNodePath::postFxDevice(MASTER_TRACK_ID, id);
+            check(greenPixels(*toggle) > 20 && greenPixels(*chip) > 20,
+                  "Monitor Correction is on without its green chip");
+            snapshot(header, "correction-on-header");
+            snapshot(inspector, "correction-on-inspector");
+
+            chip->onClick();
+            check(tracks.getDeviceInChainByPath(path)->bypassed,
+                  "the inspector's button does not bypass the device");
+            check(greenPixels(*toggle) == 0 && greenPixels(*chip) == 0,
+                  "a bypassed Monitor Correction is still green");
+            snapshot(header, "correction-off-header");
+            snapshot(inspector, "correction-off-inspector");
+            chip->onClick();
+            check(greenPixels(*toggle) > 20 && greenPixels(*chip) > 20,
+                  "the green chip does not come back");
+            tracks.removeDeviceFromChainByPath(path);
+            check(chip->isVisible() && greenPixels(*chip) == 0 && greenPixels(*toggle) == 0,
+                  "without the device the inspector's button is gone or still green");
+            chain.depopulateHeader(header);
         }
         selection.clearSelection();
         tracks.clearAllTracks();

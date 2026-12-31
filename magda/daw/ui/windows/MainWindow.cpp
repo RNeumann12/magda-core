@@ -51,6 +51,7 @@
 #include "../views/MainView.hpp"
 #include "../views/MixerView.hpp"
 #include "../views/SessionView.hpp"
+#include "AIConsoleHost.hpp"
 #include "AppShortcuts.hpp"
 #include "CpuLoadWindow.hpp"
 #include "FloatingWindows.hpp"
@@ -922,8 +923,8 @@ MainWindow::MainComponent::MainComponent(AudioEngine* externalEngine) {
         transportPanel->setGridQuantize(autoGrid, numerator, denominator, isBars);
     };
     mainView->onTempoChanged = [this](double bpm) { transportPanel->setTempo(bpm); };
-    mainView->onTimeSignatureChanged = [this](int numerator, int denominator) {
-        transportPanel->setTimeSignature(numerator, denominator);
+    mainView->onTimeSignatureChanged = [this](const TimeSignatureMap& signatures) {
+        transportPanel->setTimeSignatures(signatures);
     };
 
     // Wire clip render callback (handles both single and multi-clip render)
@@ -1108,6 +1109,7 @@ MainWindow::MainComponent::MainComponent(AudioEngine* externalEngine) {
     setupViewModeListener();
     setupAudioEngineCallbacks(externalEngine);
     setupLoadingOverlay();
+    setupAIConsole();
 
     // Sync persisted collapse state to PanelController so TabbedPanel UI matches
     // Note: LeftPanel uses PanelLocation::Right and RightPanel uses PanelLocation::Left
@@ -1155,6 +1157,39 @@ MainWindow::MainComponent::MainComponent(AudioEngine* externalEngine) {
     // Select master channel by default so the inspector isn't empty on startup
     SelectionManager::getInstance().selectTrack(MASTER_TRACK_ID);
     juce::Logger::writeToLog("[MainComponent] Constructor complete");
+}
+
+void MainWindow::MainComponent::setupAIConsole() {
+    using daw::ui::PanelLocation;
+    // LeftPanel is PanelLocation::Right and RightPanel is PanelLocation::Left.
+    const auto shownFlag = [this](PanelLocation location) -> bool& {
+        return location == PanelLocation::Right ? leftPanelVisible : rightPanelVisible;
+    };
+    daw::ui::AIConsoleHost::SidePanels panels;
+    panels.at = [this](PanelLocation location) -> daw::ui::TabbedPanel& {
+        if (location == PanelLocation::Right)
+            return *leftPanel;
+        return *rightPanel;
+    };
+    panels.isShown = shownFlag;
+    panels.show = [this, shownFlag](PanelLocation location) {
+        if (shownFlag(location))
+            return;
+        shownFlag(location) = true;
+        resized();
+        selectionTypeChanged(SelectionManager::getInstance().getSelectionType());
+    };
+
+    aiConsole_ = std::make_unique<daw::ui::AIConsoleHost>(std::move(panels));
+    const auto showButton = [this](AIConsoleMode mode) {
+        transportPanel->setAIConsoleAvailable(mode != AIConsoleMode::Off);
+        commandManager.commandStatusChanged();
+    };
+    aiConsole_->onModeChanged = showButton;
+    aiConsole_->onOpenChanged = [this](bool open) { transportPanel->setAIConsoleOpen(open); };
+    transportPanel->onAIConsole = [this] { aiConsole_->toggle(); };
+    showButton(Config::getInstance().getAIConsoleMode());
+    aiConsole_->refresh();
 }
 
 void MainWindow::MainComponent::setupResizeHandles() {
@@ -1250,7 +1285,6 @@ void MainWindow::MainComponent::setupAudioEngineCallbacks(AudioEngine* engine) {
     // conversions go through this, backed by the engine's tempo sequence.
     mainView->getTimelineController().setTempoMap(engine->tempoMap());
     ClipManager::getInstance().setTempoMap(engine->tempoMap());
-    transportPanel->setTempoMap(engine->tempoMap());
 
     // Create position timer for playhead updates (AudioEngine -> UI)
     // Timer runs continuously and detects play/stop state changes
@@ -1316,6 +1350,10 @@ void MainWindow::MainComponent::setupAudioEngineCallbacks(AudioEngine* engine) {
             // just because the user happens to have a time selection active.
             mainView->getTimelineController().dispatch(SetLoopEnabledEvent{enabled});
         });
+        live->setTransportMetronomeDispatcher([this](bool enabled) {
+            if (transportPanel)
+                transportPanel->setMetronomeEnabled(enabled);
+        });
         // While playing, the edit position is only the return point, so the engine moves too.
         live->setTransportSeekDispatcher([this, engine](double beats) {
             auto& timeline = mainView->getTimelineController();
@@ -1330,10 +1368,7 @@ void MainWindow::MainComponent::setupAudioEngineCallbacks(AudioEngine* engine) {
         // As the menu's Open and New do: a project opened over the API otherwise kept the
         // previous project's tempo, loop and markers in the timeline, and the engine's loop flag.
         live->setProjectRestorer([this](const ProjectInfo& info) {
-            mainView->getTimelineController().restoreProjectState(
-                info.tempo, info.timeSignatureNumerator, info.timeSignatureDenominator,
-                info.loopEnabled, info.loopStartBeats, info.loopEndBeats, info.markers,
-                info.timelineLengthBars);
+            mainView->getTimelineController().restoreProjectState(info);
             mainView->applyInitialZoomForProject(info);
         });
         // A range set behind the controller's back is lost on the next loop toggle.
@@ -1347,6 +1382,10 @@ void MainWindow::MainComponent::setupAudioEngineCallbacks(AudioEngine* engine) {
             [this](int numerator, int denominator) {
                 mainView->getTimelineController().dispatch(
                     SetTimeSignatureEvent{numerator, denominator});
+            },
+            [this](std::vector<ProjectTimeSignatureChange> changes) {
+                mainView->getTimelineController().dispatch(
+                    SetTimeSignatureChangesEvent{std::move(changes)});
             });
         live->setViewHooks(
             [this](const TimelineImageRequest& request) {
@@ -1487,6 +1526,12 @@ void MainWindow::MainComponent::setupAudioEngineCallbacks(AudioEngine* engine) {
             std::make_unique<remote::SetProjectMeterCommand>(project, meter));
     };
 
+    mainView->onTimeSignatureChangesEdited = [engine](TimeSignatureChanges changes) {
+        UndoManager::getInstance().executeCommand(
+            std::make_unique<remote::SetTimeSignatureChangesCommand>(
+                engine->getMagdaApi().project(), std::move(changes)));
+    };
+
     transportPanel->onMetronomeToggle = [engine](bool enabled) {
         // Metronome is audio-engine only, not part of timeline state
         engine->setMetronomeEnabled(enabled);
@@ -1613,6 +1658,7 @@ MainWindow::MainComponent::~MainComponent() {
     SettingsWindow::setContext(nullptr, nullptr);
     focusTracker_.reset();
     cpuLoadWindow_.reset();
+    aiConsole_.reset();
 
     // The stem service outlives us (static singleton); drop its reference to
     // this before members die.
@@ -1753,6 +1799,9 @@ void MainWindow::MainComponent::resized() {
         const juce::ScopedValueSetter<bool> once(relayingOut_, true);
         resized();
     }
+
+    if (aiConsole_ != nullptr)
+        aiConsole_->refresh();
 }
 
 void MainWindow::MainComponent::toggleCapturePanel() {

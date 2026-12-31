@@ -65,6 +65,7 @@ TEST_CASE("Remote API registry is versioned, discoverable, and unique", "[remote
     REQUIRE(registry.find("trackPresets.list") != nullptr);
     REQUIRE(registry.find("tracks.createFromPreset") != nullptr);
     REQUIRE(registry.find("tracks.applyPreset") != nullptr);
+    REQUIRE(registry.find("tracks.duplicate") != nullptr);
     REQUIRE(registry.find("devices.list") != nullptr);
     REQUIRE(registry.find("devices.listParameters") != nullptr);
     REQUIRE(registry.find("devices.setParameter") != nullptr);
@@ -1252,7 +1253,7 @@ TEST_CASE("Remote API DTOs round-trip through JSON", "[remote-api][contract][dto
                              9,       "minor",
                              true,    4.0,
                              12.0,    true,
-                             true};
+                             true,    {{5, 6, 8}, {9, 4, 4}}};
     requireRoundTrip(project, projectFromJson);
 
     TrackDto track{3,    "audio", "Bass", 0xff102030, std::nullopt, {4, 5},

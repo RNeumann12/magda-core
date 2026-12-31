@@ -54,6 +54,8 @@ BlockInfo blockAt(std::int64_t timelineSample, int numSamples, bool continuous =
     block.playing = true;
     block.beats.start = static_cast<double>(timelineSample) / kSamplesPerBeat;
     block.beats.end = static_cast<double>(timelineSample + numSamples) / kSamplesPerBeat;
+    block.monotonicSamples = {magda::engine::SamplePosition{timelineSample},
+                              magda::engine::SamplePosition{timelineSample + numSamples}};
     block.continuous = continuous;
     return block;
 }
@@ -379,7 +381,8 @@ class LatentArpDevice final : public EngineDevice {
     int noteNumber_, latency_, offset_;
 };
 
-/// Where every note-on reached it, on the timeline.
+/// Count physical arrival on the render clock independently of the song
+/// position the device sees. PDC moves these two readings in opposite directions.
 class MidiPositionProbe final : public EngineDevice {
   public:
     void process(DeviceBlock& block) override {
@@ -388,6 +391,8 @@ class MidiPositionProbe final : public EngineDevice {
             if (const auto message = metadata.getMessage(); message.isNoteOn())
                 notes.push_back(
                     {message.getNoteNumber(),
+                     static_cast<int>(block.block.monotonicSamples.start.sample) +
+                         metadata.samplePosition,
                      static_cast<int>(timelineSampleOf(block.block)) + metadata.samplePosition,
                      block.midiInFractions == nullptr
                          ? 0.0f
@@ -398,6 +403,7 @@ class MidiPositionProbe final : public EngineDevice {
     struct Note {
         int number = 0;
         int position = 0;
+        int songPosition = 0;
         float fraction = 0.0f;
     };
     std::vector<Note> notes;
@@ -1720,6 +1726,263 @@ TEST_CASE("A device's latency becomes the plan's latency", "[engine][exec][pdc]"
     CHECK(sounding[0].second == approx(0.5f));
 }
 
+TEST_CASE("A grid gate on a bus opens on the delayed downbeat", "[engine][exec][pdc][input-time]") {
+    struct Gate final : EngineDevice {
+        void process(DeviceBlock& device) override {
+            const auto start = timelineSampleOf(device.block);
+            for (int i = 0; i < device.block.numSamples; ++i)
+                if (start + i != 0)
+                    device.audio.getSubBlock(i, 1).clear();
+        }
+    } gate;
+    auto track = makeTrack(1);
+    track.chain.fxChainElements.push_back(makeDeviceElement(makeEffect(7)));
+    auto master = makeMaster();
+    master.chain.fxChainElements.push_back(makeDeviceElement(makeEffect(8)));
+    Harness harness({track, makeTrack(2)}, master);
+    ImpulseSource first(0.5f), second(0.25f);
+    LatentDevice latent(81);
+    harness.bindings.clipAudio[1] = &first;
+    harness.bindings.clipAudio[2] = &second;
+    harness.bindings.devices[DeviceKey{7}] = &latent;
+    harness.bindings.devices[DeviceKey{8}] = &gate;
+    harness.prepareCleanly();
+
+    const int size = GENERATE(17, 64);
+    for (int start = 0; start < 128; start += size) {
+        harness.render(size, start);
+        for (int i = 0; i < size; ++i)
+            CHECK(harness.outputSample(0, i) == approx(start + i == 81 ? 0.75f : 0.0f));
+    }
+}
+
+TEST_CASE("Devices read the song position of their input audio",
+          "[engine][exec][pdc][input-time]") {
+    struct Probe final : EngineDevice {
+        BlockInfo seen;
+        void process(DeviceBlock& device) override {
+            seen = device.block;
+        }
+        int latencySamples() const override {
+            return 11;
+        }
+    } probe;
+
+    auto track = makeTrack(1);
+    for (int id : {7, 8})
+        track.chain.fxChainElements.push_back(makeDeviceElement(makeEffect(id)));
+    Harness harness({track}, makeMaster());
+    ImpulseSource source(0.5f);
+    LatentDevice latent(80);
+    harness.bindings.clipAudio[1] = &source;
+    harness.bindings.devices[DeviceKey{7}] = &latent;
+    harness.bindings.devices[DeviceKey{8}] = &probe;
+    harness.prepareCleanly();
+    REQUIRE(harness.executor.latencySamples() == 91);
+
+    SECTION("a tempo and meter change lies between the input and the transport") {
+        const magda::engine::TempoMap map({{0, 120}, {4, 60}}, {{0, 4, 4}, {4, 3, 4}});
+        auto block = blockAt(0, 32);
+        block.sampleRate = 44100;
+        block.tempo = &map;
+        const auto change = map.beatToTime(4);
+        block.seconds = {change + 16 / 44100.0, change + 48 / 44100.0};
+        block.beats = {map.timeToBeat(block.seconds.start), map.timeToBeat(block.seconds.end)};
+        harness.executor.process(harness.values, block, harness.output);
+        CHECK(probe.seen.seconds.start == Catch::Approx(change - 64 / 44100.0));
+        CHECK(probe.seen.beats.start == Catch::Approx(map.timeToBeat(change - 64 / 44100.0)));
+        CHECK(probe.seen.beats.end == Catch::Approx(map.timeToBeat(change - 32 / 44100.0)));
+        CHECK(map.barsAndBeatsAt(probe.seen.openingBeat()).numerator == 4);
+
+        block.playing = false;
+        block.seconds.end = block.seconds.start;
+        block.beats.end = block.beats.start;
+        harness.executor.process(harness.values, block, harness.output);
+        CHECK(probe.seen.seconds == block.seconds);
+        CHECK(probe.seen.beats == block.beats);
+    }
+
+    SECTION("audio in flight across a loop wrap stays on the preceding pass") {
+        harness.render(64, 448);
+        auto wrap = blockAt(256, 32, false);
+        wrap.wrapped = true;
+        harness.executor.process(harness.values, wrap, harness.output);
+        CHECK(timelineSampleOf(probe.seen) == 432);
+        CHECK(probe.seen.continuous);
+        CHECK_FALSE(probe.seen.wrapped);
+        // Prepare while the old executor still owns the next 16 samples.
+        PlanExecutor replacement;
+        REQUIRE(
+            replacement
+                .prepare(harness.plan, harness.bindings, {44100, kBlockSize, 2}, &harness.executor)
+                .empty());
+        harness.render(16, 288);
+        replacement.process(harness.values, blockAt(304, 32), harness.output);
+        CHECK(timelineSampleOf(probe.seen) == 480);
+        replacement.process(harness.values, blockAt(336, 16), harness.output);
+        CHECK(timelineSampleOf(probe.seen) == 256);
+        CHECK(probe.seen.wrapped);
+        CHECK_FALSE(probe.seen.owesPanic());
+    }
+}
+
+TEST_CASE("Changing the largest delay preserves the wrapped timeline", "[engine][exec][pdc]") {
+    magda::engine::InputTimeline original, replacement;
+    original.prepare(80);
+    const auto render = [](auto& timeline, BlockInfo block) {
+        timeline.begin(block);
+        const auto delayed = timeline.at(block, 48);
+        timeline.end(block);
+        return delayed;
+    };
+    render(original, blockAt(384, 64));
+    render(original, blockAt(448, 64));
+    auto wrap = blockAt(256, 16, false);
+    wrap.wrapped = true;
+    render(original, wrap);
+    replacement.prepare(GENERATE(48, 160), &original);
+    render(original, blockAt(272, 8));
+    CHECK(timelineSampleOf(render(replacement, blockAt(280, 8))) == 488);
+    CHECK(timelineSampleOf(render(replacement, blockAt(288, 16))) == 496);
+    const auto arrived = render(replacement, blockAt(304, 16));
+    CHECK(timelineSampleOf(arrived) == 256);
+    CHECK(arrived.wrapped);
+}
+
+TEST_CASE("A longer input delay retains prior loop passes while history fills",
+          "[engine][exec][pdc]") {
+    magda::engine::InputTimeline original, replacement;
+    original.prepare(80);
+    const auto render = [](auto& timeline, int start, int count, int delay, bool wrap = false) {
+        auto block = blockAt(start, count, !wrap);
+        block.wrapped = wrap;
+        block.sampleRate = 128;
+        block.seconds = {start / 128.0, (start + count) / 128.0};
+        timeline.begin(block);
+        const auto delayed = timeline.at(block, delay);
+        timeline.end(block);
+        return delayed;
+    };
+    for (int pass = 0; pass < 5; ++pass)
+        for (int start = 256; start < 512; start += 64)
+            render(original, start, 64, 80, pass > 0 && start == 256);
+    render(original, 256, 24, 80, true);
+    replacement.prepare(160, &original);
+
+    // The original ring retained 81 samples. After 79 more, only the
+    // preceding sample used for wrap detection still predates the ring.
+    int start = 280;
+    for (const auto count : {64, 15, 1, 56}) {
+        const auto delayed = render(replacement, start, count, 160);
+        CHECK(timelineSampleOf(delayed) == start + 256 - 160);
+        CHECK(delayed.seconds.start == Catch::Approx((start + 256 - 160) / 128.0));
+        CHECK(delayed.continuous);
+        CHECK_FALSE(delayed.wrapped);
+        start += count;
+    }
+    const auto arrived = render(replacement, start, 16, 160);
+    CHECK(timelineSampleOf(arrived) == 256);
+    CHECK(arrived.wrapped);
+}
+
+TEST_CASE("Automation and transport LFOs follow each target's input latency",
+          "[engine][exec][pdc][input-time]") {
+    struct Probe final : EngineDevice {
+        float level = -1;
+        void process(DeviceBlock& device) override {
+            if (device.params.size())
+                level = device.params[0].value();
+        }
+    } before, after;
+    auto track = makeTrack(1);
+    for (int id : {6, 7, 8}) {
+        auto device = makeEffect(id);
+        device.parameters.emplace_back(0, "Level", "", 0.0f, 1.0f, 0.0f);
+        device.parameters.back().currentValue = 0.0f;
+        track.chain.fxChainElements.push_back(makeDeviceElement(device));
+    }
+    std::vector<AutomationLaneInfo> lanes;
+    const auto target = [](int id) {
+        return ControlTarget::pluginParam(ChainNodePath::topLevelDevice(1, id), 0);
+    };
+    bool random = false;
+    SECTION("one shared transport random walk across a plan swap") {
+        random = true;
+        track.mods = createDefaultMods(1);
+        auto& mod = track.mods[0];
+        mod.type = ModType::Random;
+        mod.tempoSync = true;
+        mod.syncDivision = SyncDivision::Quarter;
+        mod.randomShape = 1.0f;
+        mod.randomStepDepth = 0.8f;
+        for (int id : {6, 8})
+            mod.links.push_back(ModLink{target(id), 1.0f, false, true});
+    }
+    SECTION("linear automation") {
+        for (int id : {6, 8}) {
+            AutomationLaneInfo lane;
+            lane.id = id;
+            lane.target = target(id);
+            lane.type = AutomationLaneType::Absolute;
+            lane.authorityState = AutomationAuthorityState::Reading;
+            for (int beat : {0, 1}) {
+                AutomationPoint point;
+                point.id = beat + 1;
+                point.beatPosition = point.value = beat;
+                point.curveType = AutomationCurveType::Linear;
+                lane.absolutePoints.push_back(point);
+            }
+            lanes.push_back(lane);
+        }
+    }
+    SECTION("one shared quarter-note saw") {
+        track.mods = createDefaultMods(1);
+        auto& mod = track.mods[0];
+        mod.waveform = LFOWaveform::Saw;
+        mod.tempoSync = true;
+        mod.syncDivision = SyncDivision::Quarter;
+        for (int id : {6, 8})
+            mod.links.push_back(ModLink{target(id), 1.0f, false, true});
+    }
+
+    Harness harness({track}, makeMaster());
+    ImpulseSource source(0.5f);
+    LatentDevice latent(16);
+    harness.bindings.clipAudio[1] = &source;
+    harness.bindings.devices[DeviceKey{6}] = &before;
+    harness.bindings.devices[DeviceKey{7}] = &latent;
+    harness.bindings.devices[DeviceKey{8}] = &after;
+    const RenderContext context{44100, kBlockSize, 2};
+    prepareBindings(harness.bindings, context);
+    magda::engine::resolvePlanValues(harness.plan, harness.tracks, harness.master, harness.values,
+                                     lanes);
+    REQUIRE(
+        harness.executor.prepare(harness.plan, harness.bindings, context, nullptr, &harness.values)
+            .empty());
+    if (random) {
+        PlanExecutor replacement;
+        std::vector<float> original;
+        for (int i = 0; i < 100; ++i) {
+            if (i == 49)
+                REQUIRE(replacement
+                            .prepare(harness.plan, harness.bindings, context, &harness.executor,
+                                     &harness.values)
+                            .empty());
+            auto& executor = i < 50 ? harness.executor : replacement;
+            executor.process(harness.values, blockAt(i * 8, 8), harness.output);
+            original.push_back(before.level);
+            if (i >= 2)
+                CHECK(after.level == approx(original[i - 2]));
+        }
+        CHECK(*std::max_element(original.begin(), original.end()) >
+              *std::min_element(original.begin(), original.end()));
+        return;
+    }
+    harness.render(16, 32);
+    CHECK(before.level == approx(0.5f));
+    CHECK(after.level == approx(0.25f));
+}
+
 TEST_CASE("Paths that meet are aligned to the longest of them", "[engine][exec][pdc]") {
     // The current engine delays every input of a sum up to the longest one and
     // never pulls anything early, wherever that sum happens to be. These are
@@ -2140,6 +2403,7 @@ TEST_CASE("A note's fraction is held with it through a MIDI delay", "[engine][ex
 
     REQUIRE(probe.notes.size() == 1);
     CHECK(probe.notes.front().position == 110);
+    CHECK(probe.notes.front().songPosition == 30);
     CHECK(probe.notes.front().fraction == 0.4f);
 }
 
@@ -2740,6 +3004,114 @@ TEST_CASE("The master tap hears the master path whatever the select lets through
 
     CHECK(harness.outputSample() == approx(0.2f));
     CHECK(tap.getSample(0, 0) == approx(0.5f));
+}
+
+namespace {
+
+/// Track 1 into a master whose post-FX is an ordinary device, then an output stage (#3831).
+Harness outputStageHarness(bool bypassed = false, CompileOptions options = {},
+                           std::vector<TrackInfo> tracks = {makeTrack(1)}) {
+    auto master = makeMaster();
+    auto stage = makeEffect(8);
+    stage.masterOutputStage = true;
+    stage.bypassed = bypassed;
+    // First in the model, and still last in the plan.
+    master.chain.postFxChainElements = {PostFxChainElement{stage},
+                                        PostFxChainElement{makeEffect(7)}};
+    return Harness(std::move(tracks), master, options);
+}
+
+const DeviceKey kOutputStage{ChainSegment::PostFx, 8};
+const DeviceKey kPostFx{ChainSegment::PostFx, 7};
+
+/// Halves the signal unless its slot is bypassed, as a device taking its own bypass does.
+class SelfBypassingDevice final : public EngineDevice {
+  public:
+    void process(DeviceBlock& block) override {
+        if (!block.bypassed)
+            block.audio.multiplyBy(0.5f);
+    }
+};
+
+}  // namespace
+
+TEST_CASE("The master's output stage is heard, and not captured or metered",
+          "[engine][exec][output-stage][3831]") {
+    for (const bool bypassed : {false, true}) {
+        CAPTURE(bypassed);
+        auto harness = outputStageHarness(bypassed);
+        CHECK(harness.plan.diagnostics.empty());
+        ConstantSource mix(1.0f);
+        GainDevice postFx(0.8f);
+        SelfBypassingDevice stage;
+        harness.bindings.clipAudio[1] = &mix;
+        harness.bindings.devices[kPostFx] = &postFx;
+        harness.bindings.devices[kOutputStage] = &stage;
+        harness.prepareCleanly();
+        juce::AudioBuffer<float> tap(2, kBlockSize);
+        tap.clear();
+        harness.executor.setMasterTap(&tap);
+        harness.render();
+
+        CHECK(harness.outputSample(0) == approx(bypassed ? 0.8f : 0.4f));
+        CHECK(harness.outputSample(1) == approx(bypassed ? 0.8f : 0.4f));
+        CHECK(tap.getSample(0, 0) == approx(0.8f));
+        CHECK(tap.getSample(1, kBlockSize - 1) == approx(0.8f));
+        CHECK(harness.takeMeterFor(OpRole::TrackMeter, MASTER_TRACK_ID) == approx(0.8f));
+    }
+}
+
+TEST_CASE("Bypassing the output stage changes no op, and its latency is the plan's",
+          "[engine][exec][output-stage][3831]") {
+    const auto on = outputStageHarness(false);
+    const auto off = outputStageHarness(true);
+    REQUIRE(on.plan.ops.size() == off.plan.ops.size());
+    for (std::size_t i = 0; i < on.plan.ops.size(); ++i)
+        CHECK(on.plan.ops[i].key == off.plan.ops[i].key);
+
+    auto harness = outputStageHarness();
+    ConstantSource mix(1.0f);
+    GainDevice postFx(1.0f);
+    LatentDevice stage(48);
+    harness.bindings.clipAudio[1] = &mix;
+    harness.bindings.devices[kPostFx] = &postFx;
+    harness.bindings.devices[kOutputStage] = &stage;
+    harness.prepareCleanly();
+    CHECK(harness.executor.latencySamples() == 48);
+}
+
+TEST_CASE("An audition source goes through the output stage too",
+          "[engine][exec][output-stage][3831]") {
+    CompileOptions options;
+    options.auditionTracks = {9};
+    auto harness = outputStageHarness(false, options, {makeTrack(1), makeTrack(9)});
+    ConstantSource mix(1.0f);
+    ConstantSource reference(0.2f);
+    GainDevice postFx(1.0f);
+    GainDevice stage(0.5f);
+    harness.bindings.clipAudio[1] = &mix;
+    harness.bindings.clipAudio[9] = &reference;
+    harness.bindings.devices[kPostFx] = &postFx;
+    harness.bindings.devices[kOutputStage] = &stage;
+    harness.prepareCleanly();
+    magda::engine::selectHeardInput(harness.plan, 1, harness.values);
+    renderStream(harness, 20);
+    CHECK(harness.outputSample() == approx(0.1f));
+    CHECK(harness.takeMeterFor(OpRole::OutputMeter, MASTER_TRACK_ID) > 0.19f);
+}
+
+TEST_CASE("An output stage anywhere but the master's post-FX is left out and reported",
+          "[engine][exec][output-stage][3831]") {
+    auto stage = makeEffect(8);
+    stage.masterOutputStage = true;
+    auto track = makeTrack(1);
+    track.chain.fxChainElements.push_back(makeDeviceElement(stage));
+    auto master = makeMaster();
+    master.chain.fxChainElements.push_back(makeDeviceElement(stage));
+    const auto plan = magda::engine::compileRenderPlan({track}, master);
+    CHECK(plan.diagnostics.size() == 2);
+    CHECK(std::ranges::none_of(
+        plan.ops, [](const auto& op) { return op.kind == magda::engine::OpKind::Device; }));
 }
 
 TEST_CASE("A soloed track does not silence an audition source",

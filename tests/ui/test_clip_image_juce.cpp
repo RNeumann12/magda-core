@@ -6,7 +6,6 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include "JuceTestStateGuard.hpp"
-#include "MeterChangeMap.hpp"
 #include "magda/daw/core/ClipManager.hpp"
 #include "magda/daw/core/TrackManager.hpp"
 #include "magda/daw/ui/components/timeline/ClipImage.hpp"
@@ -51,15 +50,14 @@ class ClipImageTests final : public juce::UnitTest {
         expect(drawn.image.getPixelAt(200, 10) == ruler);
         expect(drawn.image.getPixelAt(400, 150) != drawn.image.getPixelAt(398, 150));
 
-        beginTest("Bar lines follow the tempo map's meter changes");
-        const test::MeterChangeMap meters;
-        state.tempoMap = &meters;
+        beginTest("Bar lines follow time signature changes");
+        state.tempo.timeSignatureChanges = {{2, 3, 4}};
         const auto metered = drawClipImage(request, state);
         // Bars start at beats 4, 7 and 10 here, 100 pixels to a beat.
         expect(metered.image.getPixelAt(300, 20) != ruler);
         expect(metered.image.getPixelAt(600, 20) != ruler);
         expect(metered.image.getPixelAt(400, 20) == ruler, "no 4/4 bar line");
-        state.tempoMap = nullptr;
+        state.tempo.timeSignatureChanges.clear();
 
         beginTest("A clip that is gone draws nothing");
         request.clipId = clip + 1000;

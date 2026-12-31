@@ -54,6 +54,8 @@ class TransportPanel : public juce::Component,
 
     /** @brief Flip the metronome button and report it, as a click does. */
     void toggleMetronome();
+    /** @brief Set the metronome button and report it. */
+    void setMetronomeEnabled(bool enabled);
 
     // Transport control callbacks
     std::function<void()> onPlay;
@@ -94,8 +96,7 @@ class TransportPanel : public juce::Component,
     void setTempo(double bpm);
     // Display-only: updates just the BPM readout, e.g. to follow a tempo curve during playback.
     void setLiveTempoDisplay(double bpm);
-    void setTimeSignature(int numerator, int denominator);
-    void setTempoMap(const TempoMap* map);
+    void setTimeSignatures(const TimeSignatureMap& signatures);
     void setSnapEnabled(bool enabled);
     void setCountInMode(int mode);
     void setGridQuantize(bool autoGrid, int numerator, int denominator, bool isBars = false);
@@ -126,8 +127,13 @@ class TransportPanel : public juce::Component,
     void setPlaybackState(bool playing);
     void setRecordingState(bool recording);
 
-    // Lights back-to-arrangement while any track plays from Session View.
+    // Shows back-to-arrangement while any track plays from Session View.
     void setAnyTrackInSessionMode(bool anyInSession);
+
+    /// The AI console's button (#3836): shown unless the console is off, lit while it is open.
+    std::function<void()> onAIConsole;
+    void setAIConsoleAvailable(bool available);
+    void setAIConsoleOpen(bool open);
 
     /** @brief Light the Ableton Link chip while Link is on. */
     void setAbletonLink(bool enabled);
@@ -176,7 +182,12 @@ class TransportPanel : public juce::Component,
 
     // Loop button
     std::unique_ptr<SvgButton> loopButton;
-    std::unique_ptr<SvgButton> backToArrangementButton;
+    std::unique_ptr<SvgButton> backToArrangementButton;  // floats; see updateBackToArrangement
+    bool anyTrackInSession_ = false;
+    void updateBackToArrangement();
+
+    std::unique_ptr<SvgButton> aiConsoleButton;
+    bool aiConsoleAvailable_ = true;
 
     // QWERTY MIDI keyboard toggle
     std::unique_ptr<SvgButton> qwertyKeyboardButton;
@@ -196,6 +207,9 @@ class TransportPanel : public juce::Component,
     };
     std::vector<ExtensionButton> extensionButtons_;
     void syncExtensionButtons();
+    /// A plain glyph on the tile of the built-in transport icons.
+    static void styleTileButton(SvgButton& button);
+    static void fitTileButton(SvgButton& button, juce::Rectangle<int> bounds);
     void paintExtensionStatus(juce::Graphics& g) const;
     void changeListenerCallback(juce::ChangeBroadcaster* source) override;
 
@@ -255,6 +269,7 @@ class TransportPanel : public juce::Component,
                             juce::Colour onFill, juce::Colour onText);
     void applyToggleColours();
     void paintFrame(juce::Graphics& g, juce::Rectangle<int> area) const;
+    void paintPunchTile(juce::Graphics& g) const;
     void paintMemory(juce::Graphics& g) const;
     void paintRanges(juce::Graphics& g) const;
     void paintCpu(juce::Graphics& g) const;
@@ -275,7 +290,6 @@ class TransportPanel : public juce::Component,
     // box was measured for, or shrinks back.
     void refitTimecodes();
     int timecodeBarDigits_ = daw::ui::transport::kMinTimecodeBarDigits;
-    int timecodeBeatLimit_ = DEFAULT_TIME_SIGNATURE_NUMERATOR;
     // Applies every themed text colour to the child value labels from the
     // active palette. Shared by initial setup and runtime theme changes.
     void applyThemedLabelColours();
@@ -307,9 +321,11 @@ class TransportPanel : public juce::Component,
     bool isPunchInEnabled = false;
     bool isPunchOutEnabled = false;
     double currentTempo = DEFAULT_BPM;
-    const TempoMap* tempoMap_ = nullptr;
     int timeSignatureNumerator = DEFAULT_TIME_SIGNATURE_NUMERATOR;
     int timeSignatureDenominator = DEFAULT_TIME_SIGNATURE_DENOMINATOR;
+    TimeSignatureMap timeSignatures_;
+    /// The most beats a bar of the project has, which the readouts make room for.
+    int mostBeatsPerBar() const;
     int countInMode_ = 0;  // 0=none, 1=1bar, 2=2bars, 3=2beats, 4=1beat
 
     // The playhead in seconds, drawn beside the headline readout.

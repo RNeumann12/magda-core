@@ -125,9 +125,10 @@ void SongNavigatorPanel::paint(juce::Graphics& g) {
     // Mini ruler band along the top, plus faint bar gridlines down the strip so
     // the navigator carries its own scale (no need to read it against the main
     // ruler above, which has a different zoom).
-    if (!compact_ && controller_) {
-        const auto& state = controller_->getState();
-        const int endBar = state.barPositionAt(totalBeats()).bar;
+    if (!compact_) {
+        const auto signatures =
+            controller_ ? controller_->getState().tempo.timeSignatures() : TimeSignatureMap();
+        const int endBar = signatures.barAt(totalBeats());
         constexpr int labelSpacing = 70;
         const auto maxLabels = juce::jmax(1, getWidth() / labelSpacing);
         const auto barStep = static_cast<int>(std::bit_ceil(
@@ -146,12 +147,12 @@ void SongNavigatorPanel::paint(juce::Graphics& g) {
                        juce::Justification::centredLeft);
         };
 
-        const int lastX = beatToX(state.barStartBeat(endBar));
+        const int lastX = beatToX(signatures.barStart(endBar));
         int previousX = beatToX(0.0);
         drawTick(0, previousX);
         for (int bar = barStep; bar < endBar; bar += barStep) {
-            const int x = beatToX(state.barStartBeat(bar));
-            // A short meter section can pack more bars into the same pixels.
+            const int x = beatToX(signatures.barStart(bar));
+            // A section of short bars can pack more of them into the same pixels.
             if (x - previousX >= labelSpacing && lastX - x >= labelSpacing) {
                 drawTick(bar, x);
                 previousX = x;

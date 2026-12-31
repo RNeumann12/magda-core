@@ -89,7 +89,9 @@ std::optional<double> beatFromInput(MagdaApi& api, const juce::var& input) {
     if (!input["bar"].isVoid()) {
         const double offset = static_cast<double>(input["bar"]) - 1.0;
         const auto whole = static_cast<int>(std::floor(offset));
-        return std::lerp(startOfBar(api, whole), startOfBar(api, whole + 1), offset - whole);
+        const auto signatures = api.project().getCurrentProjectInfo().timeSignatures();
+        return std::lerp(signatures.barStart(whole), signatures.barStart(whole + 1),
+                         offset - whole);
     }
     if (!input["seconds"].isVoid())
         return std::max(0.0, beatAtSeconds(api, static_cast<double>(input["seconds"])));

@@ -24,8 +24,8 @@ bool Layout::isVisible(Section section) const {
             return gridVisible;
         case Section::Punch:
             return punchVisible;
-        case Section::LoopBack:
-            return loopBackVisible;
+        case Section::Loop:
+            return loopVisible;
         case Section::Nav:
             return navVisible;
         case Section::SelLoopTimes:
@@ -58,6 +58,7 @@ constexpr int kMinButtonSize = 20;   //
 constexpr int kMaxButtonSize = 28;   // a taller bar gives the readouts room, not the icons
 constexpr int kButtonPercent = 88;   // icon tiles against the frame height
 constexpr int kTimeSigOverlap = 4;   // the denominator tucks under the numerator's slash
+constexpr int kPunchInset = 1;       // the two halves inside the punch tile
 constexpr int kMemoryDot = 8;        //
 constexpr int kMemoryMeterMin = 56;  //
 
@@ -76,7 +77,6 @@ struct Metrics {
     int chipHeight = 0;
     int icon = 0;         // metronome
     int countInIcon = 0;  // the count-in dot, smaller than the icons beside it
-    int punchIcon = 0;
 
     // Density-scaled spacing
     int edgePad = 0;
@@ -105,6 +105,7 @@ struct Metrics {
     int banner = 0;
 
     std::vector<TransportSlot> extensionSlots;
+    bool aiConsole = true;
 
     bool hasExtensionsIn(TransportSlot slot) const {
         return std::ranges::find(extensionSlots, slot) != extensionSlots.end();
@@ -116,7 +117,7 @@ int scaled(int basePx, float densityScale) {
 }
 
 Metrics metricsFor(int width, int height, const TextWidths& text, float densityScale,
-                   const std::vector<TransportSlot>& extensionSlots) {
+                   const std::vector<TransportSlot>& extensionSlots, bool aiConsole) {
     Metrics m;
     m.width = width;
     m.height = height;
@@ -132,7 +133,6 @@ Metrics metricsFor(int width, int height, const TextWidths& text, float densityS
     m.chipHeight = m.frameHeight - (2 * kChipInsetY);
     m.icon = juce::jmax(12, m.rowHeight - 8);
     m.countInIcon = juce::jmax(8, (m.icon * 2) / 3);
-    m.punchIcon = juce::jmax(10, m.rowHeight - 10);
 
     m.edgePad = scaled(kEdgePad, densityScale);
     m.buttonGap = scaled(kButtonGap, densityScale);
@@ -160,6 +160,7 @@ Metrics metricsFor(int width, int height, const TextWidths& text, float densityS
     m.cpuValue = text.cpuValue;
     m.banner = text.banner;
     m.extensionSlots = extensionSlots;
+    m.aiConsole = aiConsole;
     return m;
 }
 
@@ -177,11 +178,11 @@ juce::Rectangle<int> centredSquare(const Metrics& m, int x, int size) {
 // occupies are the same number by construction.
 enum class Group : std::uint8_t {
     Buttons,
-    Punch,
     Tempo,
     Cursor,
     Selection,
     Loop,
+    AIConsole,
     Grid,
     ExtensionsBeforeMemory,
     Memory,
@@ -192,6 +193,14 @@ enum class Group : std::uint8_t {
     ExtensionsAfterCpu,
     Overflow,
 };
+
+// Punch in over punch out, sharing one button tile.
+void splitPunchTile(Layout& l) {
+    auto halves = l.punchFrame.reduced(kPunchInset);
+    const int half = halves.getHeight() / 2;
+    l.punchIn = halves.removeFromTop(half);
+    l.punchOut = halves.removeFromTop(half);
+}
 
 int buildButtons(Layout& l, const Metrics& m, int x) {
     const int x0 = x;
@@ -207,24 +216,15 @@ int buildButtons(Layout& l, const Metrics& m, int x) {
     place(l.play);
     place(l.stop);
     place(l.record);
+    if (l.punchVisible) {
+        place(l.punchFrame);
+        splitPunchTile(l);
+    }
     place(l.automationWrite);
-    if (l.loopBackVisible) {
+    if (l.loopVisible) {
         place(l.loop);
-        place(l.backToArrangement);
     }
     return x - x0 - m.buttonGap;
-}
-
-// The punch-in and punch-out toggles.
-int buildPunch(Layout& l, const Metrics& m, int x) {
-    const int x0 = x;
-    x += m.framePad;
-    l.punchIn = centredSquare(m, x, m.punchIcon);
-    x += m.punchIcon + m.itemGap;
-    l.punchOut = centredSquare(m, x, m.punchIcon);
-    x += m.punchIcon + m.framePad;
-    l.punchFrame = frameAt(m, x0, x - x0);
-    return x - x0;
 }
 
 // The Link chip, then BPM, count-in, meter and metronome.
@@ -294,6 +294,11 @@ int buildSelection(Layout& l, const Metrics& m, int x) {
 
 int buildLoop(Layout& l, const Metrics& m, int x) {
     return buildRange(m, x, l.rangeEndVisible, l.loopFrame, l.loopCaption, l.loopStart, l.loopEnd);
+}
+
+int buildAIConsole(Layout& l, const Metrics& m, int x) {
+    l.aiConsole = {x, m.buttonY, m.buttonSize, m.buttonSize};
+    return m.buttonSize;
 }
 
 int buildGrid(Layout& l, const Metrics& m, int x) {
@@ -366,8 +371,6 @@ int build(Group group, Layout& l, const Metrics& m, int x) {
     switch (group) {
         case Group::Buttons:
             return buildButtons(l, m, x);
-        case Group::Punch:
-            return buildPunch(l, m, x);
         case Group::Tempo:
             return buildTempo(l, m, x);
         case Group::Cursor:
@@ -376,6 +379,8 @@ int build(Group group, Layout& l, const Metrics& m, int x) {
             return buildSelection(l, m, x);
         case Group::Loop:
             return buildLoop(l, m, x);
+        case Group::AIConsole:
+            return buildAIConsole(l, m, x);
         case Group::Grid:
             return buildGrid(l, m, x);
         case Group::ExtensionsBeforeMemory:
@@ -403,7 +408,7 @@ int build(Group group, Layout& l, const Metrics& m, int x) {
 Layout flagsOf(const Layout& l) {
     Layout flags;
     flags.navVisible = l.navVisible;
-    flags.loopBackVisible = l.loopBackVisible;
+    flags.loopVisible = l.loopVisible;
     flags.punchVisible = l.punchVisible;
     flags.linkLetteringVisible = l.linkLetteringVisible;
     flags.clockVisible = l.clockVisible;
@@ -430,8 +435,6 @@ struct Runs {
 Runs runsFor(const Layout& l, const Metrics& m) {
     Runs runs;
     runs.left.push_back(Group::Buttons);
-    if (l.punchVisible)
-        runs.left.push_back(Group::Punch);
 
     runs.centre.push_back(Group::Tempo);
     runs.centre.push_back(Group::Cursor);
@@ -440,6 +443,8 @@ Runs runsFor(const Layout& l, const Metrics& m) {
         runs.centre.push_back(Group::Loop);
     }
 
+    if (m.aiConsole)
+        runs.right.push_back(Group::AIConsole);
     if (l.gridVisible)
         runs.right.push_back(Group::Grid);
     if (l.rightClusterVisible) {
@@ -497,8 +502,8 @@ void drop(Layout& l, Section section) {
         case Section::Punch:
             l.punchVisible = false;
             break;
-        case Section::LoopBack:
-            l.loopBackVisible = false;
+        case Section::Loop:
+            l.loopVisible = false;
             break;
         case Section::Nav:
             l.navVisible = false;
@@ -538,6 +543,20 @@ void placeBanner(Layout& l, const Metrics& m, const std::vector<juce::Range<int>
         l.automationWriteLabel = {inner.getStart(), 0, inner.getLength(), m.height};
 }
 
+// Takes no room of its own: the gap after the buttons, or the punch tile when that is too small.
+void floatBackToArrangement(Layout& l, const Metrics& m, std::vector<juce::Range<int>>& spans,
+                            size_t leftGroups) {
+    const int gapStart = spans[leftGroups - 1].getEnd() + m.groupGap;
+    const int gapEnd = spans[leftGroups].getStart() - m.groupGap;
+    if (gapEnd - gapStart >= m.buttonSize) {
+        l.backToArrangement = {gapStart, m.buttonY, m.buttonSize, m.buttonSize};
+        spans.insert(spans.begin() + static_cast<std::ptrdiff_t>(leftGroups),
+                     juce::Range<int>(gapStart, gapStart + m.buttonSize));
+    } else if (l.punchVisible) {
+        l.backToArrangement = l.punchFrame;
+    }
+}
+
 void arrange(Layout& l, const Metrics& m) {
     const auto runs = runsFor(l, m);
     const int slack = juce::jmax(0, m.width - requiredWidth(l, m));
@@ -549,14 +568,15 @@ void arrange(Layout& l, const Metrics& m) {
     const int rightWidth = packedWidth(runs.right, l, m);
     placeRun(runs.right, l, m, m.width - m.edgePad - rightWidth, spans);
 
+    floatBackToArrangement(l, m, spans, runs.left.size());
     placeBanner(l, m, spans);
 }
 
 }  // namespace
 
 Layout compute(int width, int height, const TextWidths& text, float densityScale,
-               const std::vector<TransportSlot>& extensionSlots) {
-    const Metrics m = metricsFor(width, height, text, densityScale, extensionSlots);
+               const std::vector<TransportSlot>& extensionSlots, bool aiConsole) {
+    const Metrics m = metricsFor(width, height, text, densityScale, extensionSlots, aiConsole);
 
     Layout l;
     for (auto section : kDropOrder) {

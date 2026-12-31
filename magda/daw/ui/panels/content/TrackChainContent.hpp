@@ -87,6 +87,7 @@ class TrackChainContent : public PanelContent,
     void trackPropertyChanged(int trackId) override;
     void trackSelectionChanged(magda::TrackId trackId) override;
     void trackDevicesChanged(magda::TrackId trackId) override;
+    void devicePropertyChanged(const magda::ChainNodePath& devicePath) override;
     void deviceModifiersChanged(magda::TrackId trackId) override;
     void modulationNamesChanged(magda::TrackId trackId) override;
     void macroValueChanged(magda::TrackId trackId, magda::ChainScope scope, int ownerId,
@@ -159,11 +160,13 @@ class TrackChainContent : public PanelContent,
     std::unique_ptr<magda::SvgButton> oscToggleButton_;     // Toggle oscilloscope in post-fx
     std::unique_ptr<magda::SvgButton> specToggleButton_;    // Toggle spectrum analyzer in post-fx
     std::unique_ptr<magda::SvgButton> levelsToggleButton_;  // Toggle levels meter in post-fx
-    std::unique_ptr<magda::SvgButton> postFxPanelButton_;   // Show/hide the post-fx panel
+    std::unique_ptr<magda::SvgButton> correctionToggleButton_;  // Master only (#3831)
+    void refreshCorrectionToggle();
+    std::unique_ptr<magda::SvgButton> postFxPanelButton_;  // Show/hide the post-fx panel
 
     // Add or remove the named analysis device in the selected track's post-fx
     // (osc/spectrum are unique per kind there), then refresh the toggle states.
-    void togglePostFxAnalysisDevice(const juce::String& pluginId, const juce::String& displayName);
+    void togglePostFxDevice(const juce::String& pluginId, const juce::String& displayName);
     void refreshAnalysisToggles();  // light osc/spec buttons when present in post-fx
 
   public:

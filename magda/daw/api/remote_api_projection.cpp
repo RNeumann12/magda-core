@@ -23,6 +23,7 @@
 #include "automation_api.hpp"
 #include "clip_api.hpp"
 #include "device_api.hpp"
+#include "focused_api.hpp"
 #include "magda_api.hpp"
 #include "project_api.hpp"
 #include "remote_api.hpp"
@@ -366,6 +367,7 @@ ProjectDto makeProjectDto(const ProjectInfo& project, bool open, bool dirty, boo
     dto.loopEndBeats = project.loopEndBeats;
     dto.dirty = dirty;
     dto.hasSaveTarget = hasSaveTarget;
+    dto.timeSignatureChanges = project.timeSignatureChanges;
     return dto;
 }
 
@@ -849,7 +851,21 @@ TransportDto makeTransportDto(MagdaApi& api) {
 
     const auto& transport = api.transport();
     return {transport.isPlaying(), transport.isRecording(), transport.isLoopEnabled(),
-            transport.getPositionBeats()};
+            transport.getPositionBeats(), transport.isMetronomeEnabled()};
+}
+
+FocusedDto makeFocusedDto(MagdaApi& api) {
+    assertMessageThread();
+
+    constexpr int kMacroPageSize = 16;
+    const auto& focused = api.focused();
+    FocusedDto dto;
+    dto.hasFocus = focused.hasFocus();
+    dto.name = focused.getFocusedName();
+    if (dto.hasFocus)
+        for (int i = 0; i < kMacroPageSize; ++i)
+            dto.macros.push_back({i, focused.getMacroName(i), focused.getMacroValue(i)});
+    return dto;
 }
 
 SessionDto makeSessionDto(MagdaApi& api) {

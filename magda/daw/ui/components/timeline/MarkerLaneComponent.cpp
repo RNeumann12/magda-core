@@ -343,11 +343,16 @@ void MarkerLaneComponent::showEditPositionDialog(int markerId, const TimelineMar
     if (!controller)
         return;
 
+    const auto signatures = controller->getState().tempo.timeSignatures();
+
     // Present the position as 1-indexed bar.beat (beat 1.0 == the downbeat) to
     // match the ruler and transport. positionBeats is 0-indexed absolute beats.
-    const auto position = controller->getState().barPositionAt(marker.positionBeats);
-    const auto initialBar = juce::String(position.bar + 1);
-    const auto initialBeat = juce::String(position.beatInBar + 1.0, 3);
+    const auto& markerBar = signatures.at(marker.positionBeats);
+    const int markerBarIndex = signatures.barAt(marker.positionBeats);
+    const auto initialBar = juce::String(markerBarIndex + 1);
+    const auto initialBeat = juce::String(
+        (marker.positionBeats - signatures.barStart(markerBarIndex)) / markerBar.beatLength() + 1.0,
+        3);
 
     auto* alert =
         new magda::MagdaAlertWindow("Edit Marker Position", "", juce::MessageBoxIconType::NoIcon);
@@ -357,7 +362,8 @@ void MarkerLaneComponent::showEditPositionDialog(int markerId, const TimelineMar
     alert->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
 
     juce::Component::SafePointer<MarkerLaneComponent> safeThis(this);
-    const auto onDone = [alert, safeThis, markerId, marker, initialBar, initialBeat](int result) {
+    const auto onDone = [alert, safeThis, markerId, marker, signatures, initialBar,
+                         initialBeat](int result) {
         if (result != 1) {
             delete alert;
             return;
@@ -371,10 +377,10 @@ void MarkerLaneComponent::showEditPositionDialog(int markerId, const TimelineMar
 
         const int bar = juce::jmax(1, barText.getIntValue());
         const double beat = juce::jmax(1.0, beatText.getDoubleValue());
-        if (auto* tc = safeThis->timelineListener_.get()) {
-            const double positionBeats = tc->getState().beatAtBarPosition(bar - 1, beat - 1.0);
+        const double positionBeats =
+            signatures.barStart(bar - 1) + (beat - 1.0) * signatures.atBar(bar - 1).beatLength();
+        if (auto* tc = safeThis->timelineListener_.get())
             tc->dispatch(UpdateMarkerEvent{markerId, positionBeats, marker.name, marker.colour});
-        }
     };
     alert->enterModalState(true, juce::ModalCallbackFunction::create(onDone));
 }

@@ -20,6 +20,7 @@
 #include "DeviceState.hpp"
 #include "DrumGridPads.hpp"
 #include "LegacyDeviceAliases.hpp"
+#include "MidiEventGenerators.hpp"
 #include "PadChannels.hpp"
 #include "PluginCapabilities.hpp"
 #include "PluginPreferences.hpp"
@@ -221,6 +222,10 @@ void enforcePostFxAnalysisDeviceOrder(std::vector<PostFxChainElement>& elements)
         if (oa < 0 || ob < 0)
             return false;  // leave non-analysis devices where they are
         return oa < ob;
+    });
+    // What corrects the output is heard after everything else, so it is shown last too.
+    std::stable_partition(elements.begin(), elements.end(), [](const auto& element) {
+        return !daw::audio::isMasterOutputDevice(element.device.pluginId);
     });
 }
 
@@ -1121,6 +1126,7 @@ TrackId TrackManager::duplicateTrack(TrackId trackId, bool includeDevices,
     remap.devices = std::move(ids.devices);
     remap.racks = std::move(ids.racks);
     remap.chains = std::move(ids.chains);
+    remapDuplicateId(remap.devices, newTrack.articulationDevice);
     remapDuplicatedLinks(newTrack.macros, newTrack.mods, ChainNodePath::trackLevel(newTrack.id),
                          remap);
     remapDuplicatedElements(newTrack.chain.fxChainElements, ChainNodePath::trackLevel(newTrack.id),
@@ -1727,6 +1733,17 @@ void TrackManager::setTrackMixerFaderTopInset(TrackId trackId, int inset) {
         track->mixerFaderTopInset = clamped;
         notifyTrackPropertyChanged(trackId);
     }
+}
+
+void TrackManager::setTrackArticulations(TrackId trackId, const ArticulationSet& set,
+                                         DeviceId device) {
+    auto* track = getTrack(trackId);
+    if (track == nullptr || (track->articulationSet == set && track->articulationDevice == device))
+        return;
+    track->articulationSet = set;
+    track->articulationDevice = device;
+    notifyTrackPropertyChanged(trackId);
+    MidiEventGenerators::getInstance().changed();
 }
 
 void TrackManager::setAudioEngine(AudioEngine* audioEngine) {
@@ -2423,6 +2440,13 @@ DeviceId TrackManager::addDeviceToPostFx(TrackId trackId, const DeviceInfo& devi
         return INVALID_DEVICE_ID;
     }
 
+    if (const auto refusal = checkMasterOutputDevice(
+            ChainNodePath::postFxDevice(trackId, INVALID_DEVICE_ID), device.pluginId);
+        refusal != PlacementRefusal::Allowed) {
+        DBG("Cannot add '" << device.name << "' to post-fx chain: " << describe(refusal));
+        return INVALID_DEVICE_ID;
+    }
+
     DeviceInfo newDevice = device;
     newDevice.id = ids_.postFxDevices.take();
     if (newDevice.id == INVALID_DEVICE_ID)
@@ -2493,6 +2517,8 @@ DeviceId TrackManager::addDeviceToMixerAnalysis(TrackId trackId, const DeviceInf
         DBG("Cannot add instrument to mixer-analysis section");
         return INVALID_DEVICE_ID;
     }
+    if (daw::audio::isMasterOutputDevice(device.pluginId))
+        return INVALID_DEVICE_ID;
     // Mixer-analysis is rail-managed and unique per pluginId on each track.
     if (findMixerAnalysisDevice(trackId, device.pluginId) != INVALID_DEVICE_ID) {
         DBG("Mixer-analysis already has " << device.pluginId << "; skipping duplicate");

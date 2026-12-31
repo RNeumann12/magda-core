@@ -26,6 +26,8 @@
 #include "../../core/TrackManager.hpp"
 #include "../../core/ViewModeState.hpp"
 #include "../ProjectManager.hpp"
+#include "../TimeSignatureEditForm.hpp"
+#include "../TimeSignaturesByBeat.hpp"
 #include "DawProjectArchive.hpp"
 #include "JsonReader.hpp"
 #include "JsonWriter.hpp"
@@ -488,6 +490,34 @@ bool ProjectSerializer::stageProject(const juce::var& json, const juce::File& pr
     return true;
 }
 
+/// Time signature changes as this fork stored them before #3858: by beat, not bar.
+static void readLegacyMeterChanges(const ser::ObjectReader& in, ProjectInfo& info) {
+    if (!in.has("meterChanges") || in.has("timeSignatureChanges"))
+        return;
+    const auto meters = in.get("meterChanges");
+    const auto* entries = meters.getArray();
+    if (entries == nullptr) {
+        in.fail("meterChanges", "expected an array");
+        return;
+    }
+    std::vector<TimeSignatureAtBeat> changes;
+    double previous = 0.0;
+    for (const auto& entry : *entries) {
+        const TimeSignatureAtBeat change{static_cast<double>(entry["startBeat"]),
+                                         static_cast<int>(entry["numerator"]),
+                                         static_cast<int>(entry["denominator"])};
+        if (change.startBeat <= previous || change.startBeat > 1e8 || change.numerator < 1 ||
+            change.numerator > 32 || change.denominator < 1 || change.denominator > 32 ||
+            (change.denominator & (change.denominator - 1)) != 0) {
+            in.fail("meterChanges", "invalid or unordered time signature change");
+            return;
+        }
+        changes.push_back(change);
+        previous = change.startBeat;
+    }
+    setTimeSignaturesByBeat(info, changes);
+}
+
 void ProjectSerializer::readProjectSettings(const ser::ObjectReader& in, ProjectInfo& info,
                                             const ProjectCreationSettings& creationSettings) {
     in.required("name", info.name);
@@ -500,25 +530,16 @@ void ProjectSerializer::readProjectSettings(const ser::ObjectReader& in, Project
     } else if (in.has("timeSignature")) {
         in.fail("timeSignature", "expected a numerator and a denominator");
     }
-    const auto meters = in.get("meterChanges");
-    if (const auto* entries = meters.getArray()) {
-        double previous = 0.0;
-        for (const auto& entry : *entries) {
-            const ProjectMeterChange change{static_cast<double>(entry["startBeat"]),
-                                            static_cast<int>(entry["numerator"]),
-                                            static_cast<int>(entry["denominator"])};
-            if (change.startBeat <= previous || change.startBeat > 1e8 || change.numerator < 1 ||
-                change.numerator > 32 || change.denominator < 1 || change.denominator > 32 ||
-                (change.denominator & (change.denominator - 1)) != 0) {
-                in.fail("meterChanges", "invalid or unordered time signature change");
-                break;
-            }
-            info.meterChanges.push_back(change);
-            previous = change.startBeat;
-        }
-    } else if (in.has("meterChanges")) {
-        in.fail("meterChanges", "expected an array");
-    }
+    info.timeSignatureChanges.clear();
+    in.forEachObject("timeSignatureChanges", [&info](const ser::ObjectReader& item) {
+        ProjectTimeSignatureChange change;
+        if (item.required("bar", change.bar) && item.required("numerator", change.numerator) &&
+            item.required("denominator", change.denominator))
+            info.timeSignatureChanges.push_back(change);
+    });
+    info.timeSignatureChanges =
+        normalizedTimeSignatureChanges(std::move(info.timeSignatureChanges));
+    readLegacyMeterChanges(in, info);
     in.required("projectLength", info.projectLength);
     in.optional("sampleRate", info.sampleRate);
     info.timelineLengthBars = creationSettings.timelineLengthBars;
@@ -711,17 +732,9 @@ juce::var ProjectSerializer::serializeProject(const ProjectInfo& info,
     timeSigArray.add(info.timeSignatureNumerator);
     timeSigArray.add(info.timeSignatureDenominator);
     projectObj->setProperty("timeSignature", juce::var(timeSigArray));
-    if (!info.meterChanges.empty()) {
-        juce::Array<juce::var> meters;
-        for (const auto& change : info.meterChanges) {
-            juce::var item(new juce::DynamicObject());
-            item.getDynamicObject()->setProperty("startBeat", change.startBeat);
-            item.getDynamicObject()->setProperty("numerator", change.numerator);
-            item.getDynamicObject()->setProperty("denominator", change.denominator);
-            meters.add(item);
-        }
-        projectObj->setProperty("meterChanges", meters);
-    }
+    if (!info.timeSignatureChanges.empty())
+        projectObj->setProperty("timeSignatureChanges",
+                                timeSignatureChangesJson(info.timeSignatureChanges));
 
     projectObj->setProperty("projectLength", info.projectLength);
     projectObj->setProperty("sampleRate", info.sampleRate);

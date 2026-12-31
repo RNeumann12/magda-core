@@ -187,8 +187,16 @@ juce::File pluginConfigsDir() {
     return dataDir().getChildFile("PluginConfigs");
 }
 
+juce::File monitorCorrectionDir() {
+    return dataDir().getChildFile("MonitorCorrection");
+}
+
 juce::File drumkitsDir() {
     return presetsDir().getChildFile("Drumkits");
+}
+
+juce::File articulationsDir() {
+    return presetsDir().getChildFile("Articulations");
 }
 
 // User-authored JSON themes. Anchored to the fixed Documents/MAGDA location

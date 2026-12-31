@@ -6,7 +6,6 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include "JuceTestStateGuard.hpp"
-#include "MeterChangeMap.hpp"
 #include "magda/daw/core/ClipManager.hpp"
 #include "magda/daw/core/TrackManager.hpp"
 #include "magda/daw/ui/components/timeline/TimelineImage.hpp"
@@ -82,9 +81,8 @@ class TimelineImageTests final : public juce::UnitTest {
         expect(stacked.image.getPixelAt(overlapX, lastRowY + 40) ==
                deriveClipTint(juce::Colours::blue));
 
-        beginTest("Bar lines follow the tempo map's meter changes");
-        const test::MeterChangeMap meters;
-        state.tempoMap = &meters;
+        beginTest("Bar lines follow time signature changes");
+        state.tempo.timeSignatureChanges = {{2, 3, 4}};
         state.loop = {};
         request.startBeat = 0.0;
         request.endBeat = 12.0;
@@ -96,7 +94,7 @@ class TimelineImageTests final : public juce::UnitTest {
         };
         expect(lineAt(4.0) && lineAt(7.0) && lineAt(10.0), "bars after the change");
         expect(!lineAt(8.0), "no 4/4 bar line");
-        state.tempoMap = nullptr;
+        state.tempo.timeSignatureChanges.clear();
     }
 };
 

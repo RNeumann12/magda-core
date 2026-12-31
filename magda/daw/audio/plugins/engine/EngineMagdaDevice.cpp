@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "core/ParameterUtils.hpp"
+#include "core/StateSelectMessage.hpp"
 
 namespace magda::daw::audio::engine_adapter {
 
@@ -262,7 +263,7 @@ void EngineMagdaDevice::setOfflineRender(bool offline) {
 }
 
 int EngineMagdaDevice::latencySamples() const {
-    return latencySamples_;
+    return device_->latencyMovesWhilePrepared() ? device_->latencySamples() : latencySamples_;
 }
 
 double EngineMagdaDevice::tailSeconds() const {
@@ -308,6 +309,7 @@ void EngineMagdaDevice::writeParameters(const magda::engine::DeviceParams& param
 
 void EngineMagdaDevice::process(magda::engine::DeviceBlock& block) {
     writeParameters(block.params);
+    device_->setBypassed(block.bypassed);
 
     const auto numSamples = static_cast<int>(block.audio.getNumSamples());
     const auto numChannels =
@@ -344,6 +346,11 @@ void EngineMagdaDevice::process(magda::engine::DeviceBlock& block) {
         occurrences_.restart();
         if (block.midiIn != nullptr)
             for (const auto metadata : *block.midiIn) {
+                if (const auto select =
+                        magda::StateSelectMessage::parse(metadata.data, metadata.numBytes);
+                    select && select->device != deviceId_)
+                    continue;
+
                 if (static_cast<int>(midiInScratch_.size()) >= midiInCapacity_) {
                     jassertfalse;  // a producer past the port's bound
                     break;
